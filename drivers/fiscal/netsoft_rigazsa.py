@@ -25,6 +25,11 @@ RIGAZSA_ERROR_CODES: Dict[str, str] = {
     "TO": "Tiempo de espera excedido (Timeout de comunicación)",
     "NP": "Puerto no abierto",
     "ER": "Error general en respuesta de la máquina fiscal",
+    "01": "Ya existe una factura fiscal en curso (cancele el documento abierto)",
+    "02": "Existe un documento no fiscal en curso",
+    "04": "Se requiere emitir un Reporte Z (más de 24 horas desde el último Z)",
+    "05": "Factura fiscal iniciada sin cerrar (cancele el documento abierto)",
+    "08": "Equipo bloqueado esperando la impresión de un Reporte Z (emita un Corte Z para desbloquear)",
     "FFI": "Formato de fecha inválido",
     "FHI": "Formato de hora inválido",
     "PD": "Parámetro desconocido",
@@ -321,7 +326,7 @@ class NetsoftRigazsaDriver(BaseFiscalDriver):
             "PFabrepuerto": [cstr],
             "PFabrepuertoWiFi": [cstr, cstr],
             "PFcierrapuerto": [],
-            "PFabrefiscal": [cstr, cstr],
+            "PFabrefiscal": [cstr, cstr, cstr],
             "PFDevolucion": [cstr, cstr, cstr, cstr, cstr, cstr],
             "PFTfiscal": [cstr],
             "PFsubtotal": [],
@@ -424,7 +429,8 @@ class NetsoftRigazsaDriver(BaseFiscalDriver):
 
         ok_n, _, _, n_fields = self._call_and_read_ultimo("PFestatus", "N")
         if ok_n and n_fields:
-            vals = n_fields[2:] if len(n_fields) >= 12 and len(n_fields[0]) == 4 and len(n_fields[1]) == 4 else n_fields
+            vals = n_fields[2:] if len(n_fields) >= 3 and len(n_fields[0]) == 4 and len(n_fields[1]) == 4 else n_fields
+            info["status_raw"] = n_fields
             if len(vals) >= 2:
                 info["machine_state_code"] = vals[1]
                 info["machine_state_label"] = MACHINE_STATE_CODES.get(vals[1], f"Estado {vals[1]}")
@@ -478,11 +484,12 @@ class NetsoftRigazsaDriver(BaseFiscalDriver):
                     "data": pre,
                 }
 
-            # 2. Abrir factura fiscal
+            # 2. Abrir factura fiscal (en rigazsaNetsoft-x64.dll recibe 3 strings: razon, rif, campo3/email)
             cust = payload.get("customer") or {}
             razon = _clean_ascii(cust.get("name", ""), limits["razon_social"])
             rif = _clean_ascii(cust.get("vat", ""), 12)
-            ok, code, msg, _ = self._call("PFabrefiscal", razon, rif)
+            extra_field = _clean_ascii(cust.get("email", ""), 50)
+            ok, code, msg, _ = self._call("PFabrefiscal", razon, rif, extra_field)
             if not ok:
                 return {"status": "error", "error_code": code, "error_message": msg}
 

@@ -82,7 +82,7 @@ def test_rigazsa_invoice_sequence_and_igtf():
     assert res["fiscal_document_number"] == "00000042"
     assert res["fiscal_machine_serial"] == "Z1A0001234"
     fake_dll.PFabrepuerto.assert_called_with(b"3")
-    fake_dll.PFabrefiscal.assert_called_once_with(b"CLAUDIA HERRERA", b"V24250983")
+    fake_dll.PFabrefiscal.assert_called_once_with(b"CLAUDIA HERRERA", b"V24250983", b"")
     fake_dll.PFrenglon.assert_called_once_with(b"SSD 512GB", b"2.000", b"100.00", b"1600")
     fake_dll.PFpagoImpuesto.assert_called_once_with(b"10000")
     fake_dll.PFpagoMonto.assert_called_once_with(b"23200")
