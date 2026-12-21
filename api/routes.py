@@ -75,6 +75,17 @@ def create_app(
             raise HTTPException(status_code=401, detail="Acceso restringido: ingrese la clave local de administrador.")
         return x_iot_admin_token or ""
 
+    def require_admin_or_odoo_token(
+        x_iot_admin_token: Optional[str] = Header(default=None),
+        x_ledcom_iot_token: Optional[str] = Header(default=None),
+    ) -> str:
+        if _is_valid_token(x_iot_admin_token):
+            return x_iot_admin_token or ""
+        expected_odoo_token = str((config.get("odoo") or {}).get("api_token") or "")
+        if expected_odoo_token and x_ledcom_iot_token and secrets.compare_digest(x_ledcom_iot_token, expected_odoo_token):
+            return "odoo"
+        raise HTTPException(status_code=401, detail="Acceso restringido: ingrese la clave local de administrador.")
+
     @app.post("/auth/login")
     def auth_login(body: LoginPayload) -> Dict[str, Any]:
         if not config.verify_admin_pin(body.pin):
@@ -178,27 +189,27 @@ def create_app(
         return spooler.execute("fiscal_credit_note", req.model_dump(), job_uuid=req.job_uuid, allow_idempotency=True)
 
     @app.post("/fiscal/x-report")
-    def fiscal_x_report(_tok: str = Depends(require_admin)) -> Dict[str, Any]:
+    def fiscal_x_report(_tok: str = Depends(require_admin_or_odoo_token)) -> Dict[str, Any]:
         return spooler.execute("fiscal_x_report", {}, allow_idempotency=False)
 
     @app.post("/fiscal/z-report")
-    def fiscal_z_report(_tok: str = Depends(require_admin)) -> Dict[str, Any]:
+    def fiscal_z_report(_tok: str = Depends(require_admin_or_odoo_token)) -> Dict[str, Any]:
         return spooler.execute("fiscal_z_report", {}, allow_idempotency=False)
 
     @app.get("/fiscal/status")
-    def fiscal_status(_tok: str = Depends(require_admin)) -> Dict[str, Any]:
+    def fiscal_status(_tok: str = Depends(require_admin_or_odoo_token)) -> Dict[str, Any]:
         return spooler.execute("fiscal_status", {}, allow_idempotency=False)
 
     @app.post("/fiscal/cancel")
-    def fiscal_cancel(_tok: str = Depends(require_admin)) -> Dict[str, Any]:
+    def fiscal_cancel(_tok: str = Depends(require_admin_or_odoo_token)) -> Dict[str, Any]:
         return spooler.execute("fiscal_cancel", {}, allow_idempotency=False)
 
     @app.post("/fiscal/drawer")
-    def fiscal_drawer(_tok: str = Depends(require_admin)) -> Dict[str, Any]:
+    def fiscal_drawer(_tok: str = Depends(require_admin_or_odoo_token)) -> Dict[str, Any]:
         return spooler.execute("fiscal_drawer", {}, allow_idempotency=False)
 
     @app.post("/fiscal/memory-report")
-    def fiscal_memory_report(req: FiscalReportRequest, _tok: str = Depends(require_admin)) -> Dict[str, Any]:
+    def fiscal_memory_report(req: FiscalReportRequest, _tok: str = Depends(require_admin_or_odoo_token)) -> Dict[str, Any]:
         return spooler.execute("fiscal_memory_report", req.model_dump(), job_uuid=req.job_uuid, allow_idempotency=False)
 
     # ------------------------------------------------------------------
