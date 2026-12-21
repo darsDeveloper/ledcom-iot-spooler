@@ -135,3 +135,22 @@ def test_escpos_and_label_builders():
         {"language": "zpl"},
     )
     assert b"^PQ3" in zpl
+
+
+def test_rigazsa_real_12_field_status_parsing():
+    """Verifica el parseo exacto del arreglo real de 12 campos devuelto por Rigazsa FD10001315."""
+    fake_dll = _make_fake_dll()
+    fake_dll.PFLeereloj.return_value = b"OK"
+    fake_dll.PFultimo.side_effect = [
+        b"OK,0000,0000,FD10001315,J-50260188-0",
+        b"OK,0,0000,2B,00,80,261221,200739,1,3,1608,2028,649",
+        b"OK,0000,0000,261221,200740",
+    ]
+    drv = NetsoftRigazsaDriver({"connection_type": "serial", "com_port": "3"}, dll_override=fake_dll)
+    st = drv.get_status()
+    assert st["status"] == "ok"
+    assert st["fiscal_machine_serial"] == "FD10001315"
+    assert st["data"]["machine_state_code"] == "00"
+    assert st["data"]["period_invoice_count"] == "1"
+    assert st["data"]["last_invoice_number"] == "00001608"
+    assert st["data"]["last_z_number"] == "649"

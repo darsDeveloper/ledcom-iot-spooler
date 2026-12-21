@@ -33,6 +33,7 @@ class OdooSyncWorker:
         self.connected: bool = False
         self.last_sync_at: Optional[str] = None
         self.last_error: Optional[str] = None
+        self._cached_fiscal_serial: Optional[str] = None
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -93,11 +94,24 @@ class OdooSyncWorker:
         label_cfg = self.config.get("label_printer", {})
         server_cfg = self.config.get("server", {})
 
+        mode = self.config.get("mode", "testing")
+        fiscal_serial = None
+        if mode == "production":
+            if not self._cached_fiscal_serial:
+                try:
+                    st = self.spooler.execute("fiscal_status", {}, allow_idempotency=False)
+                    if st.get("status") == "ok" and st.get("fiscal_machine_serial"):
+                        self._cached_fiscal_serial = str(st["fiscal_machine_serial"]).strip()
+                except Exception:
+                    pass
+            fiscal_serial = self._cached_fiscal_serial
+
         payload = {
-            "mode": self.config.get("mode", "testing"),
+            "mode": mode,
             "local_url": f"http://{server_cfg.get('host', '127.0.0.1')}:{server_cfg.get('port', 8899)}",
             "fiscal_vendor": fiscal_cfg.get("vendor", "netsoft"),
             "fiscal_model": fiscal_cfg.get("model", "rigazsa"),
+            "fiscal_serial": fiscal_serial or "",
             "receipt_printer_name": receipt_cfg.get("printer_name", ""),
             "label_printer_name": label_cfg.get("printer_name", ""),
             "detected_printers": list_windows_printers(),

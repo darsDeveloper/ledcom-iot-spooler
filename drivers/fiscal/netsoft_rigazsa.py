@@ -175,6 +175,23 @@ def _normalize_date_aammdd(val: str) -> str:
     raise ValueError(f"Fecha inválida para Rigazsa (esperado AAMMDD o YYYY-MM-DD): {val}")
 
 
+def _pad_fiscal_doc(val: Optional[str]) -> Optional[str]:
+    """Formatea correlativos fiscales a 8 dígitos con ceros a la izquierda (1608 -> 00001608)."""
+    if val is None:
+        return None
+    s = str(val).strip()
+    if not s:
+        return None
+    if s.isdigit():
+        return s.zfill(8)
+    return s
+
+
+def _strip_status_prefix(fields: List[str], min_data_len: int = 2) -> List[str]:
+    """Remueve los 2 campos iniciales de estado de impresora/fiscal (ej. '0','0000' o '0000','0000')."""
+    if len(fields) >= min_data_len + 2 and len(fields[1]) == 4 and len(fields[0]) in (1, 2, 4):
+        return fields[2:]
+    return fields
 def _normalize_time_hhmm(val: str) -> str:
     digits = re.sub(r"\D", "", val or "")
     if len(digits) >= 4:
@@ -420,8 +437,7 @@ class NetsoftRigazsaDriver(BaseFiscalDriver):
         info: Dict[str, Any] = {}
         ok_s, _, _, s_fields = self._call_and_read_ultimo("PFSerial")
         if ok_s and s_fields:
-            # PFultimo puede incluir 2 campos de estado (0000,0000) antes de los datos
-            vals = s_fields[2:] if len(s_fields) >= 4 and len(s_fields[0]) == 4 and len(s_fields[1]) == 4 else s_fields
+            vals = _strip_status_prefix(s_fields, min_data_len=2)
             if len(vals) >= 1:
                 info["fiscal_machine_serial"] = vals[0]
             if len(vals) >= 2:
@@ -429,7 +445,7 @@ class NetsoftRigazsaDriver(BaseFiscalDriver):
 
         ok_n, _, _, n_fields = self._call_and_read_ultimo("PFestatus", "N")
         if ok_n and n_fields:
-            vals = n_fields[2:] if len(n_fields) >= 3 and len(n_fields[0]) == 4 and len(n_fields[1]) == 4 else n_fields
+            vals = n_fields[2:] if len(n_fields) >= 12 else _strip_status_prefix(n_fields, min_data_len=8)
             info["status_raw"] = n_fields
             if len(vals) >= 2:
                 info["machine_state_code"] = vals[1]
@@ -437,8 +453,10 @@ class NetsoftRigazsaDriver(BaseFiscalDriver):
             if len(vals) >= 5:
                 info["machine_date"] = vals[3]
                 info["machine_time"] = vals[4]
+            if len(vals) >= 6:
+                info["period_invoice_count"] = vals[5]
             if len(vals) >= 8:
-                info["last_invoice_number"] = vals[7]
+                info["last_invoice_number"] = _pad_fiscal_doc(vals[7])
             if len(vals) >= 10:
                 info["last_z_number"] = vals[9]
         return info
@@ -622,7 +640,7 @@ class NetsoftRigazsaDriver(BaseFiscalDriver):
 
             post = self._read_serial_and_counters()
             ok_t, _, _, t_fields = self._call_and_read_ultimo("PFestatus", "T")
-            last_nc = t_fields[-1] if ok_t and t_fields else None
+            last_nc = _pad_fiscal_doc(t_fields[-1]) if ok_t and t_fields else None
             post["last_credit_note_number"] = last_nc
             return {
                 "status": "ok",
