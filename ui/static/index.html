@@ -1,0 +1,675 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LEDCOM IoT Spooler Fiscal</title>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --border: #334155; --text: #f8fafc;
+      --muted: #94a3b8; --primary: #3b82f6; --ok: #16a34a; --warn: #f59e0b; --err: #dc2626;
+    }
+    * { box-sizing: border-box; font-family: "Segoe UI", system-ui, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); }
+    header {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 14px 24px; background: #020617; border-bottom: 1px solid var(--border);
+    }
+    .brand { font-size: 18px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+    .pill {
+      padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 0.4px;
+    }
+    .pill-prod { background: #14532d; color: #86efac; }
+    .pill-test { background: #78350f; color: #fde68a; }
+    .pill-off { background: #7f1d1d; color: #fca5a5; }
+    nav {
+      display: flex; gap: 8px; padding: 12px 24px; background: #0b1220;
+      border-bottom: 1px solid var(--border); flex-wrap: wrap;
+    }
+    nav button {
+      background: transparent; color: var(--muted); border: 1px solid var(--border);
+      padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600;
+    }
+    nav button.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+    main { max-width: 1180px; margin: 20px auto; padding: 0 20px 40px; }
+    .tab { display: none; }
+    .tab.active { display: block; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 18px; margin-bottom: 16px;
+    }
+    .card h3 { margin: 0 0 12px; font-size: 15px; color: #e2e8f0; }
+    label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+    input, select, textarea {
+      width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+      background: #0f172a; color: var(--text); font-size: 13px;
+    }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+    .btn {
+      padding: 8px 14px; border-radius: 8px; border: none; cursor: pointer;
+      font-weight: 600; font-size: 13px; color: #fff; background: var(--primary);
+    }
+    .btn-ok { background: var(--ok); }
+    .btn-warn { background: var(--warn); color: #111827; }
+    .btn-err { background: var(--err); }
+    .btn-sec { background: #334155; }
+    pre {
+      background: #020617; padding: 12px; border-radius: 8px; overflow: auto;
+      font-size: 12px; max-height: 260px; border: 1px solid var(--border);
+    }
+    .pending-box {
+      border: 2px solid var(--warn); background: #1e1b0f; border-radius: 12px;
+      padding: 16px; margin-bottom: 14px;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; background: #020617; color: #fff;
+      border: 1px solid var(--primary); padding: 10px 16px; border-radius: 8px; display: none;
+    }
+    .admin-only { display: none !important; }
+    body.admin-unlocked .admin-only { display: inline-flex !important; }
+    body.admin-unlocked section.admin-only.active { display: block !important; }
+    body.admin-unlocked .card.admin-only { display: block !important; }
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(2, 6, 23, 0.78);
+      display: none; align-items: center; justify-content: center; z-index: 999;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-box {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 22px; width: 340px; max-width: 92vw;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>LEDCOM IoT Spooler Fiscal</span>
+      <span id="badge-mode" class="pill pill-test">TESTING</span>
+      <span id="badge-odoo" class="pill pill-off">Odoo Offline</span>
+    </div>
+    <div class="row" style="margin:0;">
+      <button class="btn btn-ok admin-only" onclick="switchMode('production')">Modo Producción</button>
+      <button class="btn btn-warn admin-only" onclick="switchMode('testing')">Modo Testing</button>
+      <button id="btn-unlock" class="btn" onclick="openPinModal()">🔒 Desbloquear Admin</button>
+      <button id="btn-lock" class="btn btn-sec admin-only" onclick="lockAdmin()">🔓 Bloquear</button>
+    </div>
+  </header>
+
+  <nav>
+    <button id="nav-logs" class="active" onclick="openTab('tab-logs', this)">Actividad</button>
+    <button class="admin-only" onclick="openTab('tab-testing', this)">Consola Testing <span id="pending-badge"></span></button>
+    <button class="admin-only" onclick="openTab('tab-odoo', this)">Odoo &amp; Caja</button>
+    <button class="admin-only" onclick="openTab('tab-fiscal', this)">Impresora Fiscal (Fabricantes)</button>
+    <button class="admin-only" onclick="openTab('tab-backup', this)">Cortes X/Z &amp; Respaldo</button>
+    <button class="admin-only" onclick="openTab('tab-raw', this)">Tickets 80mm &amp; Etiquetas RAW</button>
+  </nav>
+
+  <main>
+    <!-- TAB 1: MODO TESTING -->
+    <section id="tab-testing" class="tab admin-only">
+      <div class="card">
+        <h3>Panel Interactivo de Pruebas (Simulador Fiscal)</h3>
+        <p style="font-size:13px; color:var(--muted); margin:0 0 10px;">
+          En <strong>Modo Testing</strong> todas las peticiones de Odoo (Facturas, Notas de Crédito, Cortes X/Z, Tickets)
+          se detienen aquí para que respondas manualmente con cualquier escenario permitido del Anexo 1 de Rigazsa.
+        </p>
+        <div class="row">
+          <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer;">
+            <input type="checkbox" id="test-auto" style="width:auto;" onchange="saveTestingSettings()" />
+            Respuesta automática (OK)
+          </label>
+          <span style="color:var(--muted); font-size:12px;">Serial simulado:</span>
+          <input id="test-serial" style="width:160px;" value="Z1A0000001" onchange="saveTestingSettings()" />
+          <button class="btn btn-sec" onclick="simulateLocalTestInvoice()">Probar Factura Simulada</button>
+        </div>
+      </div>
+
+      <div id="pending-container"></div>
+    </section>
+
+    <!-- TAB 2: ODOO & CAJA -->
+    <section id="tab-odoo" class="tab admin-only">
+      <div class="grid">
+        <div class="card">
+          <h3>Conexión con Odoo 18</h3>
+          <label style="display:flex; align-items:center; gap:8px;">
+            <input type="checkbox" id="odoo-enabled" style="width:auto;" /> Activar sincronización automática con Odoo
+          </label>
+          <label>URL de Odoo (ej. https://www.ledcomtienda.com o http://localhost:18069)</label>
+          <input id="odoo-url" />
+          <label>Base de Datos (ej. odoo_ledcom_dev en local; opcional en Odoo.sh)</label>
+          <input id="odoo-db" placeholder="odoo_ledcom_dev" />
+          <label>Token API del Terminal (copiar desde Odoo → Punto de Venta → Terminales IoT)</label>
+          <input id="odoo-token" />
+          <label>Intervalo de polling cola remota (segundos)</label>
+          <input id="odoo-poll" type="number" step="0.5" min="0.5" value="2" />
+          <div class="row">
+            <button class="btn" onclick="saveOdooConfig()">Guardar Conexión</button>
+            <button class="btn btn-ok" onclick="syncOdooNow()">Sincronizar Ahora</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Estado de Sincronización</h3>
+          <pre id="odoo-status-box">Cargando...</pre>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Seguridad Local (Clave de Administrador)</h3>
+        <div class="grid">
+          <div>
+            <label>Clave Actual</label>
+            <input id="pin-current" type="password" placeholder="Clave actual (por defecto: 1234)" />
+          </div>
+          <div>
+            <label>Nueva Clave (mín. 4 caracteres)</label>
+            <input id="pin-new" type="password" placeholder="Nueva clave local" />
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn btn-warn" onclick="changeAdminPin()">Actualizar Clave Local</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: IMPRESORA FISCAL POR FABRICANTE -->
+    <section id="tab-fiscal" class="tab admin-only">
+      <div class="card">
+        <h3>Configuración por Fabricante y Modelo</h3>
+        <label>Fabricante / Modelo</label>
+        <select id="fiscal-driver-select" onchange="renderDriverSchema()"></select>
+        <div id="fiscal-schema-fields"></div>
+        <div class="row">
+          <button class="btn" onclick="saveFiscalConfig()">Guardar Configuración Fiscal</button>
+          <button class="btn btn-sec" onclick="runLocalOp('/fiscal/status', 'GET')">Consultar Estatus / Serial</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Resultado</h3>
+        <pre id="fiscal-result-box">Sin operaciones recientes.</pre>
+      </div>
+    </section>
+
+    <!-- TAB 4: OPERACIONES LOCALES DE RESPALDO -->
+    <section id="tab-backup" class="tab admin-only">
+      <div class="grid">
+        <div class="card">
+          <h3>Cortes y Control de Hardware</h3>
+          <div class="row">
+            <button class="btn" onclick="runLocalOp('/fiscal/x-report', 'POST')">Emitir Corte X</button>
+            <button class="btn btn-warn" onclick="confirmAndRunZ()">Emitir Corte Z</button>
+            <button class="btn btn-sec" onclick="runLocalOp('/fiscal/status', 'GET')">Leer Estatus / Reloj</button>
+            <button class="btn btn-sec" onclick="runLocalOp('/fiscal/drawer', 'POST')">Abrir Gaveta</button>
+            <button class="btn btn-err" onclick="runLocalOp('/fiscal/cancel', 'POST')">Cancelar Doc. Abierto</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Reportes de Memoria Fiscal / Auditoría</h3>
+          <label>Tipo de Reporte</label>
+          <select id="mem-type">
+            <option value="memory_dates">Memoria Fiscal por Fechas (PFrepMemNF)</option>
+            <option value="memory_numbers">Memoria Fiscal por N° Z (PFRepMemoriaNumero)</option>
+            <option value="audit_dates">Memoria Auditora por Fechas</option>
+            <option value="audit_numbers">Memoria Auditora por N° Documento</option>
+          </select>
+          <label>Inicio (YYYY-MM-DD o N° inicial)</label>
+          <input id="mem-start" placeholder="2026-12-01 o 1" />
+          <label>Fin (YYYY-MM-DD o N° final)</label>
+          <input id="mem-end" placeholder="2026-12-31 o 10" />
+          <label>Salida</label>
+          <select id="mem-mode">
+            <option value="R">Imprimir en papel (R)</option>
+            <option value="C">Retornar datos al PC (C)</option>
+          </select>
+          <div class="row">
+            <button class="btn" onclick="runMemoryReport()">Ejecutar Reporte</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Respuesta del Equipo</h3>
+        <pre id="backup-result-box">Sin operaciones recientes.</pre>
+      </div>
+    </section>
+
+    <!-- TAB 5: TICKETS 80MM Y ETIQUETAS RAW -->
+    <section id="tab-raw" class="tab admin-only">
+      <div class="grid">
+        <div class="card">
+          <h3>Impresora de Tickets 80mm (USB Windows RAW)</h3>
+          <label>Impresora instalada en Windows</label>
+          <select id="receipt-printer-select"></select>
+          <label style="display:flex; align-items:center; gap:8px;">
+            <input type="checkbox" id="receipt-cut" style="width:auto;" checked /> Cortar papel automáticamente
+          </label>
+          <div class="row">
+            <button class="btn" onclick="saveRawConfig()">Guardar Impresoras</button>
+            <button class="btn btn-ok" onclick="testReceiptPrint()">Imprimir Ticket de Prueba (RAW)</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Impresora de Etiquetas (ZPL / TSPL RAW)</h3>
+          <label>Impresora instalada en Windows</label>
+          <select id="label-printer-select"></select>
+          <label>Lenguaje de Etiquetas</label>
+          <select id="label-lang">
+            <option value="tspl">TSPL (Xprinter / TSC / 4Barcode)</option>
+            <option value="zpl">ZPL (Zebra)</option>
+          </select>
+          <div class="row">
+            <button class="btn" onclick="saveRawConfig()">Guardar Impresoras</button>
+            <button class="btn btn-ok" onclick="testLabelPrint()">Imprimir Etiqueta de Prueba (RAW)</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Resultado RAW</h3>
+        <pre id="raw-result-box">Sin operaciones recientes.</pre>
+      </div>
+    </section>
+
+    <!-- TAB 6: ACTIVIDAD (Siempre visible en modo solo lectura) -->
+    <section id="tab-logs" class="tab active">
+      <div class="card">
+        <h3>Historial Reciente de Operaciones</h3>
+        <table>
+          <thead>
+            <tr><th>Hora</th><th>Operación</th><th>Modo</th><th>Estado</th><th>N° Fiscal</th><th>Detalle</th></tr>
+          </thead>
+          <tbody id="activity-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <div id="pin-modal" class="modal-backdrop">
+    <div class="modal-box">
+      <h3 style="margin:0 0 8px;">Acceso Administrador Local</h3>
+      <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">
+        Ingrese la clave local para acceder a configuración, cambio de entorno y pruebas.
+      </p>
+      <input id="pin-input" type="password" placeholder="Clave local" onkeydown="if(event.key==='Enter') submitPin()" />
+      <div class="row" style="justify-content:flex-end;">
+        <button class="btn btn-sec" onclick="closePinModal()">Cancelar</button>
+        <button class="btn" onclick="submitPin()">Desbloquear</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let currentConfig = {};
+    let fiscalCatalog = [];
+    let adminToken = sessionStorage.getItem("ledcom_iot_admin_token") || "";
+    let isUnlocked = false;
+
+    function toast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.style.display = "block";
+      setTimeout(() => { el.style.display = "none"; }, 3000);
+    }
+
+    function openPinModal() {
+      document.getElementById("pin-input").value = "";
+      document.getElementById("pin-modal").classList.add("open");
+      setTimeout(() => document.getElementById("pin-input").focus(), 50);
+    }
+
+    function closePinModal() {
+      document.getElementById("pin-modal").classList.remove("open");
+    }
+
+    function applyLockUI(unlocked) {
+      isUnlocked = unlocked;
+      document.body.classList.toggle("admin-unlocked", unlocked);
+      document.getElementById("btn-unlock").style.display = unlocked ? "none" : "inline-flex";
+      if (!unlocked) {
+        openTab("tab-logs", document.getElementById("nav-logs"));
+      }
+    }
+
+    async function submitPin() {
+      const pin = document.getElementById("pin-input").value;
+      const r = await fetch("/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin }),
+      });
+      if (!r.ok) {
+        toast("Clave incorrecta");
+        return;
+      }
+      const data = await r.json();
+      adminToken = data.token;
+      sessionStorage.setItem("ledcom_iot_admin_token", adminToken);
+      closePinModal();
+      applyLockUI(true);
+      await loadAdminData();
+      toast("Panel desbloqueado");
+    }
+
+    async function lockAdmin() {
+      if (adminToken) {
+        await fetch("/auth/logout", { method: "POST", headers: { "X-IOT-ADMIN-TOKEN": adminToken } });
+      }
+      adminToken = "";
+      sessionStorage.removeItem("ledcom_iot_admin_token");
+      applyLockUI(false);
+      toast("Panel bloqueado");
+    }
+
+    async function changeAdminPin() {
+      const current_pin = document.getElementById("pin-current").value;
+      const new_pin = document.getElementById("pin-new").value;
+      const res = await api("/auth/change-pin", "POST", { current_pin, new_pin });
+      if (res.status === "ok") {
+        document.getElementById("pin-current").value = "";
+        document.getElementById("pin-new").value = "";
+        toast("Clave local actualizada con éxito");
+      } else {
+        toast(res.detail || "No se pudo cambiar la clave");
+      }
+    }
+
+    function openTab(id, btn) {
+      document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+      document.querySelectorAll("nav button").forEach(b => b.classList.remove("active"));
+      document.getElementById(id).classList.add("active");
+      if (btn) btn.classList.add("active");
+      if (id === "tab-logs") loadActivity();
+    }
+
+    async function api(path, method = "GET", body = null) {
+      const headers = { "Content-Type": "application/json" };
+      if (adminToken) headers["X-IOT-ADMIN-TOKEN"] = adminToken;
+      const opts = { method, headers };
+      if (body !== null) opts.body = JSON.stringify(body);
+      const r = await fetch(path, opts);
+      if (r.status === 401 && path !== "/auth/login") {
+        applyLockUI(false);
+      }
+      return await r.json();
+    }
+
+    async function loadAdminData() {
+      currentConfig = await api("/config");
+      const cat = await api("/catalog/fiscal");
+      fiscalCatalog = cat.vendors || [];
+      const pr = await api("/printers/windows");
+      const printers = pr.printers || [];
+
+      document.getElementById("test-auto").checked = !!(currentConfig.testing && currentConfig.testing.auto_respond);
+      document.getElementById("test-serial").value = (currentConfig.testing && currentConfig.testing.simulated_serial) || "Z1A0000001";
+
+      document.getElementById("odoo-enabled").checked = !!(currentConfig.odoo && currentConfig.odoo.enabled);
+      document.getElementById("odoo-url").value = (currentConfig.odoo && currentConfig.odoo.url) || "";
+      document.getElementById("odoo-db").value = (currentConfig.odoo && currentConfig.odoo.database) || "";
+      document.getElementById("odoo-token").value = (currentConfig.odoo && currentConfig.odoo.api_token) || "";
+      document.getElementById("odoo-poll").value = (currentConfig.odoo && currentConfig.odoo.poll_interval_sec) || 2;
+
+      const fSel = document.getElementById("fiscal-driver-select");
+      fSel.innerHTML = fiscalCatalog.map(d =>
+        `<option value="${d.vendor_id}:${d.model_id}">${d.vendor_name} — ${d.model_name}</option>`
+      ).join("");
+      fSel.value = `${currentConfig.fiscal.vendor}:${currentConfig.fiscal.model}`;
+      renderDriverSchema();
+
+      const optsHtml = `<option value="">(Impresora Predeterminada de Windows)</option>` +
+        printers.map(p => `<option value="${p}">${p}</option>`).join("");
+      document.getElementById("receipt-printer-select").innerHTML = optsHtml;
+      document.getElementById("label-printer-select").innerHTML = optsHtml;
+      document.getElementById("receipt-printer-select").value = currentConfig.receipt_printer.printer_name || "";
+      document.getElementById("receipt-cut").checked = !!currentConfig.receipt_printer.cut_paper;
+      document.getElementById("label-printer-select").value = currentConfig.label_printer.printer_name || "";
+      document.getElementById("label-lang").value = currentConfig.label_printer.language || "tspl";
+    }
+
+    async function loadInitial() {
+      if (adminToken) {
+        const st = await api("/auth/status");
+        if (st && st.authenticated) {
+          applyLockUI(true);
+          await loadAdminData();
+        } else {
+          adminToken = "";
+          sessionStorage.removeItem("ledcom_iot_admin_token");
+          applyLockUI(false);
+        }
+      } else {
+        applyLockUI(false);
+      }
+
+      loadActivity();
+      pollState();
+      setInterval(pollState, 1500);
+    }
+
+    function renderDriverSchema() {
+      const val = document.getElementById("fiscal-driver-select").value;
+      const [vendor, model] = val.split(":");
+      const drv = fiscalCatalog.find(d => d.vendor_id === vendor && d.model_id === model);
+      const container = document.getElementById("fiscal-schema-fields");
+      if (!drv) { container.innerHTML = ""; return; }
+      const settings = (currentConfig.fiscal && currentConfig.fiscal.settings) || {};
+      container.innerHTML = drv.config_schema.map(field => {
+        const cur = settings[field.key] !== undefined ? settings[field.key] : field.default;
+        if (field.type === "select") {
+          const opts = field.options.map(o => `<option value="${o.value}" ${cur === o.value ? "selected" : ""}>${o.label}</option>`).join("");
+          return `<label>${field.label}</label><select data-fkey="${field.key}">${opts}</select>`;
+        }
+        if (field.type === "boolean") {
+          return `<label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" data-fkey="${field.key}" style="width:auto;" ${cur ? "checked" : ""}/> ${field.label}</label>`;
+        }
+        return `<label>${field.label}</label><input data-fkey="${field.key}" value="${cur ?? ""}" />`;
+      }).join("");
+    }
+
+    async function switchMode(mode) {
+      await api(`/mode/${mode}`, "POST");
+      toast(`Modo cambiado a ${mode.toUpperCase()}`);
+      pollState();
+    }
+
+    async function saveTestingSettings() {
+      await api("/config", "POST", {
+        testing: {
+          auto_respond: document.getElementById("test-auto").checked,
+          simulated_serial: document.getElementById("test-serial").value,
+        }
+      });
+      toast("Configuración de Testing guardada");
+    }
+
+    async function saveOdooConfig() {
+      await api("/config", "POST", {
+        odoo: {
+          enabled: document.getElementById("odoo-enabled").checked,
+          url: document.getElementById("odoo-url").value.trim(),
+          database: document.getElementById("odoo-db").value.trim(),
+          api_token: document.getElementById("odoo-token").value.trim(),
+          poll_interval_sec: parseFloat(document.getElementById("odoo-poll").value || "2"),
+        }
+      });
+      toast("Conexión Odoo guardada");
+      pollState();
+    }
+
+    async function syncOdooNow() {
+      const res = await api("/odoo/sync", "POST");
+      document.getElementById("odoo-status-box").textContent = JSON.stringify(res, null, 2);
+      toast(res.status === "ok" ? "Sincronizado con Odoo" : "Error de sincronización");
+      pollState();
+    }
+
+    async function saveFiscalConfig() {
+      const [vendor, model] = document.getElementById("fiscal-driver-select").value.split(":");
+      const settings = {};
+      document.querySelectorAll("#fiscal-schema-fields [data-fkey]").forEach(el => {
+        settings[el.dataset.fkey] = el.type === "checkbox" ? el.checked : el.value;
+      });
+      await api("/config", "POST", { fiscal: { vendor, model, settings } });
+      toast("Configuración fiscal guardada");
+    }
+
+    async function saveRawConfig() {
+      await api("/config", "POST", {
+        receipt_printer: {
+          printer_name: document.getElementById("receipt-printer-select").value,
+          cut_paper: document.getElementById("receipt-cut").checked,
+        },
+        label_printer: {
+          printer_name: document.getElementById("label-printer-select").value,
+          language: document.getElementById("label-lang").value,
+        }
+      });
+      toast("Impresoras RAW guardadas");
+    }
+
+    async function runLocalOp(path, method) {
+      const res = await api(path, method);
+      const txt = JSON.stringify(res, null, 2);
+      document.getElementById("fiscal-result-box").textContent = txt;
+      document.getElementById("backup-result-box").textContent = txt;
+      toast(res.status === "ok" ? "Operación ejecutada OK" : `Error: ${res.error_message}`);
+    }
+
+    function confirmAndRunZ() {
+      if (confirm("¿Seguro que deseas emitir un CORTE Z? Esta operación cierra la jornada fiscal del día.")) {
+        runLocalOp("/fiscal/z-report", "POST");
+      }
+    }
+
+    async function runMemoryReport() {
+      const res = await api("/fiscal/memory-report", "POST", {
+        report_type: document.getElementById("mem-type").value,
+        start_value: document.getElementById("mem-start").value.trim(),
+        end_value: document.getElementById("mem-end").value.trim(),
+        mode: document.getElementById("mem-mode").value,
+      });
+      document.getElementById("backup-result-box").textContent = JSON.stringify(res, null, 2);
+      toast(res.status === "ok" ? "Reporte ejecutado OK" : `Error: ${res.error_message}`);
+    }
+
+    async function testReceiptPrint() {
+      const res = await api("/receipt/print", "POST", {
+        title: "LEDCOM PRUEBA 80MM",
+        lines: [
+          { text: "Impresion directa RAW ESC/POS", align: "center", bold: true },
+          { text: "Sin PDF ni cuadro de dialogo", align: "center" },
+          { text: "------------------------------------------------" },
+          { text: "TOTAL PRUEBA:                      USD 10.00", bold: true },
+        ],
+        barcode: "SO00001",
+      });
+      document.getElementById("raw-result-box").textContent = JSON.stringify(res, null, 2);
+      toast(res.status === "ok" ? "Ticket enviado" : `Error: ${res.error_message}`);
+    }
+
+    async function testLabelPrint() {
+      const res = await api("/label/print", "POST", {
+        product_name: "CABLE HDMI 2.1 2M",
+        sku: "03069",
+        price: "$12.50",
+        barcode: "03069",
+        copies: 1,
+      });
+      document.getElementById("raw-result-box").textContent = JSON.stringify(res, null, 2);
+      toast(res.status === "ok" ? "Etiqueta enviada" : `Error: ${res.error_message}`);
+    }
+
+    function simulateLocalTestInvoice() {
+      fetch("/fiscal/invoice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          odoo_move_name: "FACT/TEST/0001",
+          customer: { name: "CLIENTE DE PRUEBA C.A.", vat: "J502601880" },
+          lines: [{ description: "DISCO SSD 512GB NVME", quantity: 1, price_unit: 45000.00, tax_rate: 16.0 }],
+          payments: [{ label: "PAGO MOVIL", amount: 52200.00 }],
+        }),
+      }).then(r => r.json()).then(res => toast(`Prueba finalizada: ${res.status}`));
+    }
+
+    async function resolveTest(jobUuid, outcome, errorCode = null, errorMessage = null) {
+      await api(`/testing/resolve/${jobUuid}`, "POST", {
+        outcome,
+        error_code: errorCode,
+        error_message: errorMessage,
+      });
+      toast(`Respuesta enviada (${outcome === "ok" ? "OK" : errorCode})`);
+      pollState();
+    }
+
+    async function loadActivity() {
+      const data = await api("/activity");
+      const tbody = document.getElementById("activity-tbody");
+      tbody.innerHTML = (data.activity || []).map(a => `
+        <tr>
+          <td>${a.timestamp}</td>
+          <td>${a.operation}</td>
+          <td>${a.mode}</td>
+          <td style="color:${a.status === 'ok' ? '#86efac' : '#fca5a5'};font-weight:700;">${a.status}</td>
+          <td>${a.fiscal_document_number || "-"}</td>
+          <td>${a.error_code ? `[${a.error_code}] ${a.error_message}` : "OK"}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function pollState() {
+      try {
+        const h = await api("/health");
+        const bm = document.getElementById("badge-mode");
+        bm.textContent = h.mode === "production" ? "PRODUCCIÓN" : "MODO TESTING";
+        bm.className = "pill " + (h.mode === "production" ? "pill-prod" : "pill-test");
+
+        const bo = document.getElementById("badge-odoo");
+        bo.textContent = h.odoo_connected ? `Odoo Online (${h.cashbox_name || h.terminal_name})` : "Odoo Offline";
+        bo.className = "pill " + (h.odoo_connected ? "pill-prod" : "pill-off");
+        document.getElementById("odoo-status-box").textContent = JSON.stringify(h, null, 2);
+
+        if (!isUnlocked) {
+          loadActivity();
+          return;
+        }
+
+        const pend = await api("/testing/pending");
+        const list = pend.pending || [];
+        document.getElementById("pending-badge").textContent = list.length ? `(${list.length})` : "";
+        const cont = document.getElementById("pending-container");
+        if (!list.length) {
+          cont.innerHTML = `<div class="card" style="color:var(--muted);">No hay peticiones pendientes en Modo Testing. Cuando Odoo envíe una factura, NC, ticket o corte, aparecerá aquí en vivo.</div>`;
+        } else {
+          cont.innerHTML = list.map(req => `
+            <div class="pending-box">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <strong>Petición entrante: ${req.operation}</strong>
+                <span style="font-size:12px;color:#fde68a;">Job: ${req.job_uuid} (${req.elapsed_sec}s)</span>
+              </div>
+              <pre>${JSON.stringify(req.payload, null, 2)}</pre>
+              <div class="row">
+                <button class="btn btn-ok" onclick="resolveTest('${req.job_uuid}', 'ok')">✅ Impresión OK</button>
+                <button class="btn btn-err" onclick="resolveTest('${req.job_uuid}', 'error', '80', 'Máquina sin papel')">📄 [80] Sin Papel</button>
+                <button class="btn btn-err" onclick="resolveTest('${req.job_uuid}', 'error', '81', 'Tapa de impresora abierta')">🔓 [81] Tapa Abierta</button>
+                <button class="btn btn-warn" onclick="resolveTest('${req.job_uuid}', 'error', '68', 'Es necesario emitir un Reporte Z (más de 24h)')">🧾 [68] Requiere Corte Z</button>
+                <button class="btn btn-err" onclick="resolveTest('${req.job_uuid}', 'error', 'NP', 'Puerto no abierto / Impresora desconectada')">🔌 [NP] Desconectada</button>
+                <button class="btn btn-err" onclick="resolveTest('${req.job_uuid}', 'error', '5B', 'Límite de Memoria Fiscal alcanzado')">💾 [5B] Memoria Llena</button>
+                <button class="btn btn-sec" onclick="resolveTest('${req.job_uuid}', 'error', 'TO', 'Tiempo de espera excedido')">⏱️ [TO] Timeout</button>
+              </div>
+            </div>
+          `).join("");
+        }
+      } catch (e) {
+        // silent retry
+      }
+    }
+
+    loadInitial();
+  </script>
+</body>
+</html>
