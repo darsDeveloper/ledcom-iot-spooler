@@ -15,7 +15,7 @@ if not exist ".venv\Scripts\python.exe" (
 )
 
 echo [LEDCOM IoT] Iniciando servicio en el Systray (http://127.0.0.1:8899)...
-start "" ".venv\Scripts\pythonw.exe" app.py
+start "" ".venv\Scripts\pythonw.exe" app.py --no-open-existing
 timeout /t 2 /nobreak >nul
 start "" "http://127.0.0.1:8899"
 exit /b 0
