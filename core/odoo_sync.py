@@ -95,8 +95,9 @@ class OdooSyncWorker:
         server_cfg = self.config.get("server", {})
 
         mode = self.config.get("mode", "testing")
+        fiscal_enabled = bool(fiscal_cfg.get("enabled", True))
         fiscal_serial = None
-        if mode == "production":
+        if mode == "production" and fiscal_enabled:
             if not self._cached_fiscal_serial:
                 try:
                     st = self.spooler.execute("fiscal_status", {}, allow_idempotency=False)
@@ -105,6 +106,8 @@ class OdooSyncWorker:
                 except Exception:
                     pass
             fiscal_serial = self._cached_fiscal_serial
+        elif not fiscal_enabled:
+            self._cached_fiscal_serial = None
 
         payload = {
             "mode": mode,

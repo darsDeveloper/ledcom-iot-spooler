@@ -115,7 +115,13 @@ class IoTSpooler:
     def _execute_production(self, job_uuid: str, operation: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         with self._hw_lock:
             try:
-                if operation == "fiscal_invoice":
+                if operation.startswith("fiscal_") and not bool(self.config.get("fiscal", {}).get("enabled", True)):
+                    res = {
+                        "status": "error",
+                        "error_code": "FISCAL_DISABLED",
+                        "error_message": "La impresora fiscal está desactivada en la configuración de este Terminal IoT.",
+                    }
+                elif operation == "fiscal_invoice":
                     res = self.get_fiscal_driver().print_invoice(payload)
                 elif operation == "fiscal_credit_note":
                     res = self.get_fiscal_driver().print_credit_note(payload)

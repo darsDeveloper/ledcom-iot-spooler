@@ -181,12 +181,21 @@
     <section id="tab-fiscal" class="tab admin-only">
       <div class="card">
         <h3>Configuración por Fabricante y Modelo</h3>
-        <label>Fabricante / Modelo</label>
-        <select id="fiscal-driver-select" onchange="renderDriverSchema()"></select>
-        <div id="fiscal-schema-fields"></div>
+        <label style="display:flex;align-items:center;gap:8px;margin:8px 0 12px 0;font-weight:bold;cursor:pointer;">
+          <input type="checkbox" id="fiscal-enabled" style="width:auto;margin:0;" onchange="toggleFiscalFields()"/>
+          Impresora Fiscal Habilitada en este Terminal
+        </label>
+        <p style="font-size:12px;color:#64748b;margin:-6px 0 12px 0;">
+          Desactive esta opción si esta PC solo utiliza impresora de recibos 80mm RAW o etiquetas, para evitar consultas periódicas al puerto fiscal.
+        </p>
+        <div id="fiscal-config-body">
+          <label>Fabricante / Modelo</label>
+          <select id="fiscal-driver-select" onchange="renderDriverSchema()"></select>
+          <div id="fiscal-schema-fields"></div>
+        </div>
         <div class="row">
           <button class="btn" onclick="saveFiscalConfig()">Guardar Configuración Fiscal</button>
-          <button class="btn btn-sec" onclick="runLocalOp('/fiscal/status', 'GET')">Consultar Estatus / Serial</button>
+          <button class="btn btn-sec" id="btn-fiscal-status" onclick="runLocalOp('/fiscal/status', 'GET')">Consultar Estatus / Serial</button>
         </div>
       </div>
       <div class="card">
@@ -414,12 +423,15 @@
       document.getElementById("odoo-token").value = (currentConfig.odoo && currentConfig.odoo.api_token) || "";
       document.getElementById("odoo-poll").value = (currentConfig.odoo && currentConfig.odoo.poll_interval_sec) || 2;
 
+      const fiscalEnabled = currentConfig.fiscal.enabled !== false;
+      document.getElementById("fiscal-enabled").checked = fiscalEnabled;
       const fSel = document.getElementById("fiscal-driver-select");
       fSel.innerHTML = fiscalCatalog.map(d =>
         `<option value="${d.vendor_id}:${d.model_id}">${d.vendor_name} — ${d.model_name}</option>`
       ).join("");
       fSel.value = `${currentConfig.fiscal.vendor}:${currentConfig.fiscal.model}`;
       renderDriverSchema();
+      toggleFiscalFields();
 
       const optsHtml = `<option value="">(Impresora Predeterminada de Windows)</option>` +
         printers.map(p => `<option value="${p}">${p}</option>`).join("");
@@ -508,14 +520,23 @@
       pollState();
     }
 
+    function toggleFiscalFields() {
+      const enabled = document.getElementById("fiscal-enabled").checked;
+      const body = document.getElementById("fiscal-config-body");
+      const btn = document.getElementById("btn-fiscal-status");
+      if (body) body.style.opacity = enabled ? "1" : "0.45";
+      if (btn) btn.disabled = !enabled;
+    }
+
     async function saveFiscalConfig() {
+      const enabled = document.getElementById("fiscal-enabled").checked;
       const [vendor, model] = document.getElementById("fiscal-driver-select").value.split(":");
       const settings = {};
       document.querySelectorAll("#fiscal-schema-fields [data-fkey]").forEach(el => {
         settings[el.dataset.fkey] = el.type === "checkbox" ? el.checked : el.value;
       });
-      await api("/config", "POST", { fiscal: { vendor, model, settings } });
-      toast("Configuración fiscal guardada");
+      await api("/config", "POST", { fiscal: { enabled, vendor, model, settings } });
+      toast(enabled ? "Configuración fiscal guardada (Habilitada)" : "Impresora fiscal desactivada en este Terminal");
     }
 
     async function saveRawConfig() {

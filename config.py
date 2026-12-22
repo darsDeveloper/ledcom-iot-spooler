@@ -58,6 +58,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "verify_ssl": True,
     },
     "fiscal": {
+        "enabled": True,
         "vendor": "netsoft",
         "model": "rigazsa",
         "settings": {
