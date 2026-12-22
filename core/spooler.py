@@ -79,25 +79,35 @@ class IoTSpooler:
         allow_idempotency: bool = True,
     ) -> Dict[str, Any]:
         jid = job_uuid or str(uuid.uuid4())
-
-        # Anti-duplicación para documentos fiscales ya emitidos con éxito
-        if allow_idempotency:
-            with self._cache_lock:
-                cached = self._completed_jobs.get(jid)
-                if cached and cached.get("status") == "ok":
-                    logger.info("Idempotency hit for job_uuid=%s (%s)", jid, operation)
-                    return cached
-
         mode = self.config.get("mode", "testing")
 
         if mode == "testing":
+            if allow_idempotency:
+                with self._cache_lock:
+                    cached = self._completed_jobs.get(jid)
+                    if cached and cached.get("status") == "ok":
+                        logger.info("Idempotency hit (testing) for job_uuid=%s (%s)", jid, operation)
+                        return cached
             resp = self.testing_hub.submit_and_wait(jid, operation, payload)
-        else:
-            resp = self._execute_production(jid, operation, payload)
+            if allow_idempotency and resp.get("status") == "ok":
+                with self._cache_lock:
+                    self._completed_jobs[jid] = resp
+            self._log_event(operation, jid, resp)
+            return resp
 
-        if allow_idempotency and resp.get("status") == "ok":
-            with self._cache_lock:
-                self._completed_jobs[jid] = resp
+        # En producción: la verificación de idempotencia se ejecuta DENTRO de _hw_lock
+        # para eliminar cualquier condición de carrera entre el navegador local y el polling remoto.
+        with self._hw_lock:
+            if allow_idempotency:
+                with self._cache_lock:
+                    cached = self._completed_jobs.get(jid)
+                    if cached and cached.get("status") == "ok":
+                        logger.info("Idempotency hit (locked) for job_uuid=%s (%s)", jid, operation)
+                        return cached
+            resp = self._execute_production(jid, operation, payload)
+            if allow_idempotency and resp.get("status") == "ok":
+                with self._cache_lock:
+                    self._completed_jobs[jid] = resp
 
         self._log_event(operation, jid, resp)
         return resp
