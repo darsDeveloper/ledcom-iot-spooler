@@ -78,6 +78,8 @@ class ReceiptLine(BaseModel):
 
 class ReceiptPrintRequest(BaseModel):
     job_uuid: Optional[str] = None
+    logo_base64: Optional[str] = None
+    logo_max_width: int = Field(384, ge=64, le=576)
     title: Optional[str] = None
     lines: List[ReceiptLine] = Field(default_factory=list)
     raw_text: Optional[str] = None

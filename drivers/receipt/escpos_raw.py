@@ -1,9 +1,14 @@
 """Impresión directa RAW ESC/POS para impresoras térmicas de 80mm (USB Windows / TCP)."""
 from __future__ import annotations
 
+import base64
+import hashlib
+import io
 import socket
 import sys
 from typing import Any, Dict, List
+
+_LOGO_CACHE: Dict[str, bytes] = {}
 
 ESC = b"\x1b"
 GS = b"\x1d"
@@ -62,6 +67,71 @@ def _encode_cp850(text: str) -> bytes:
     return text.encode("cp850", errors="replace")
 
 
+def _build_raster_logo(logo_b64: str, max_width: int = 384, max_height: int = 160) -> bytes:
+    """Convierte una imagen base64 (PNG/JPG) a comando ESC/POS GS v 0 (1-bit monocromo centrado)."""
+    if not logo_b64:
+        return b""
+    raw_b64 = str(logo_b64).strip()
+    if "," in raw_b64 and raw_b64.lower().startswith("data:image"):
+        raw_b64 = raw_b64.split(",", 1)[1].strip()
+    if not raw_b64:
+        return b""
+
+    cache_key = f"{hashlib.sha256(raw_b64.encode('ascii', errors='ignore')).hexdigest()}:{max_width}x{max_height}"
+    cached = _LOGO_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    try:
+        from PIL import Image
+
+        img_bytes = base64.b64decode(raw_b64)
+        img = Image.open(io.BytesIO(img_bytes))
+
+        # Componer transparencias sobre fondo blanco
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            rgba = img.convert("RGBA")
+            bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+            img = Image.alpha_composite(bg, rgba).convert("RGB")
+        else:
+            img = img.convert("RGB")
+
+        # Redimensionar manteniendo proporción dentro de max_width x max_height
+        w, h = img.size
+        if w <= 0 or h <= 0:
+            return b""
+        scale = min(float(max_width) / w, float(max_height) / h, 1.0)
+        new_w = max(8, int(round(w * scale)))
+        new_h = max(8, int(round(h * scale)))
+        if (new_w, new_h) != (w, h):
+            resample = getattr(Image, "Resampling", Image).LANCZOS
+            img = img.resize((new_w, new_h), resample)
+
+        gray = img.convert("L")
+        w, h = gray.size
+        width_bytes = (w + 7) // 8
+        pixels = gray.load()
+        raster = bytearray(width_bytes * h)
+        threshold = 160
+        for y in range(h):
+            row_offset = y * width_bytes
+            for x in range(w):
+                if pixels[x, y] < threshold:
+                    raster[row_offset + (x >> 3)] |= 0x80 >> (x & 7)
+
+        xL = width_bytes & 0xFF
+        xH = (width_bytes >> 8) & 0xFF
+        yL = h & 0xFF
+        yH = (h >> 8) & 0xFF
+        out = ALIGN_CENTER + GS + b"v0\x00" + bytes([xL, xH, yL, yH]) + bytes(raster) + b"\n"
+        if len(_LOGO_CACHE) > 20:
+            _LOGO_CACHE.clear()
+        _LOGO_CACHE[cache_key] = out
+        return out
+    except Exception:
+        return b""
+
+
 def _build_barcode_code128(code: str) -> bytes:
     data = code.encode("ascii", errors="ignore")
     if not data:
@@ -103,6 +173,11 @@ class EscPosRawDriver:
         buf = bytearray(INIT)
         # Seleccionar tabla de caracteres PC850 (español: ñ, á, é, í, ó, ú)
         buf.extend(ESC + b"t\x02")
+
+        if payload.get("logo_base64"):
+            max_w = int(payload.get("logo_max_width") or 384)
+            buf.extend(_build_raster_logo(str(payload["logo_base64"]), max_width=max_w))
+            buf.extend(ALIGN_LEFT)
 
         if payload.get("title"):
             buf.extend(ALIGN_CENTER + BOLD_ON + SIZE_DOUBLE_HW)
