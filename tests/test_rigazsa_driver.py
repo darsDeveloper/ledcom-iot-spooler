@@ -10,6 +10,8 @@ from drivers.fiscal.netsoft_rigazsa import (
     _fmt_qty,
     _fmt_tax_code,
     _parse_dll_response,
+    _parse_subtotal_fields,
+    _parse_xz_report_fields,
 )
 from drivers.label.raw_label import RawLabelDriver
 from drivers.receipt.escpos_raw import EscPosRawDriver
@@ -23,6 +25,7 @@ def _make_fake_dll():
     dll.PFabrefiscal.return_value = b"OK"
     dll.PFTfiscal.return_value = b"OK"
     dll.PFrenglon.return_value = b"OK"
+    dll.PFsubtotal.return_value = b"OK"
     dll.PFpagoMonto.return_value = b"OK"
     dll.PFpagoImpuesto.return_value = b"OK"
     dll.PFtotal.return_value = b"OK"
@@ -35,6 +38,7 @@ def _make_fake_dll():
     dll.PFultimo.side_effect = [
         b"OK,Z1A0001234,J502601880",                                          # pre PFSerial
         b"OK,01,00,00,261221,113000,10,5,00000041,00000005,00000012",         # pre PFestatus("N")
+        b"OK,0000,0000,0,0,0,0,0,20000,1600,3200,0,0,0,0,0,0,0,0,0,0,0,0,0,0",  # PFsubtotal (200 + 32 = 232)
         b"OK,Z1A0001234,J502601880",                                          # post PFSerial
         b"OK,02,00,00,261221,113005,11,5,00000042,00000005,00000012",         # post PFestatus("N")
     ]
@@ -92,6 +96,8 @@ def test_rigazsa_invoice_sequence_and_igtf():
 def test_rigazsa_credit_note_no_payment_call():
     fake_dll = _make_fake_dll()
     fake_dll.PFultimo.side_effect = [
+        b"OK,Z1A0001234,J502601880",
+        b"OK,02,00,00,261221,113400,11,5,00000042,00000005,00000012",
         b"OK,Z1A0001234,J502601880",
         b"OK,02,00,00,261221,113500,11,5,00000042,00000005,00000012",
         b"OK,00000007",
@@ -154,3 +160,94 @@ def test_rigazsa_real_12_field_status_parsing():
     assert st["data"]["period_invoice_count"] == "1"
     assert st["data"]["last_invoice_number"] == "00001608"
     assert st["data"]["last_z_number"] == "649"
+
+
+def test_parse_subtotal_and_xz_fields():
+    # 22 campos de PFsubtotal: Base Gen 17241.37 (1724137), IVA Gen 2758.62 (275862) -> Total 19999.99
+    sub_raw = [
+        "0", "0000",
+        "0", "0",
+        "0", "0", "0",
+        "1724137", "1600", "275862",
+        "0", "0", "0",
+        "0", "0",
+        "0", "0", "0",
+        "0", "0", "0",
+        "0", "0", "0",
+    ]
+    parsed = _parse_subtotal_fields(sub_raw)
+    assert parsed["printer_base_bs"] == 17241.37
+    assert parsed["printer_tax_bs"] == 2758.62
+    assert parsed["printer_total_bs"] == 19999.99
+
+    # 35 campos de PFrepx / PFrepz
+    xz_raw = [
+        "0", "0000",
+        "261222", "183000",
+        # Ventas (11)
+        "5000", "0", "0", "0", "0", "100000", "1600", "16000", "0", "0", "0",
+        # Notas de crédito (11)
+        "0", "0", "0", "0", "0", "20000", "1600", "3200", "0", "0", "0",
+        # Descuentos (11)
+        "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0",
+    ]
+    xz = _parse_xz_report_fields(xz_raw)
+    assert xz["report_date"] == "261222"
+    assert xz["sales_exempt_bs"] == 50.00
+    assert xz["sales_base_bs"] == 1050.00
+    assert xz["sales_tax_bs"] == 160.00
+    assert xz["sales_total_bs"] == 1210.00
+    assert xz["cn_total_bs"] == 232.00
+    assert xz["net_total_bs"] == 978.00
+
+
+def test_rigazsa_subtotal_rounding_and_serial_fallback():
+    """Diferencia de -0.01 Bs.: ajusta pago a 19999.99, imprime OK y cae a serial del pre-check si post PFSerial falla."""
+    fake_dll = _make_fake_dll()
+    fake_dll.PFultimo.side_effect = [
+        b"OK,0000,0000,FD10001315,J-50260188-0",                              # pre PFSerial
+        b"OK,0,0000,2B,00,80,261222,120000,1,0,1612,0,649",                   # pre PFestatus("N")
+        b"OK,0,0000,0,0,0,0,0,1724137,1600,275862,0,0,0,0,0,0,0,0,0,0,0,0,0,0",  # PFsubtotal = 19999.99
+        b"ER,81",                                                              # post PFSerial ocupado!
+        b"OK,0,0000,2B,00,80,261222,120005,2,0,1613,0,649",                   # post PFestatus("N")
+    ]
+    drv = NetsoftRigazsaDriver({"connection_type": "serial", "com_port": "3"}, dll_override=fake_dll)
+    res = drv.print_invoice({
+        "customer": {"name": "CLIENTE", "vat": "V12345678"},
+        "lines": [{"description": "PROD", "quantity": 1, "price_unit": 17241.38, "tax_rate": 16.0}],
+        "payments": [{"label": "PAGO", "amount": 20000.00}],
+        "expected_base_bs": 17241.38,
+        "expected_tax_bs": 2758.62,
+        "expected_total_bs": 20000.00,
+    })
+    assert res["status"] == "ok"
+    assert res["fiscal_document_number"] == "00001613"
+    assert res["fiscal_machine_serial"] == "FD10001315"  # Fallback exitoso al pre-check!
+    assert res["data"]["fiscal_comparison"]["diff_total_bs"] == -0.01
+    fake_dll.PFpagoMonto.assert_called_once_with(b"1999999")
+
+
+def test_rigazsa_subtotal_abort_on_large_mismatch():
+    """Si la diferencia supera max_diff_abort_bs (5.0 Bs.), cancela con PFcanceladocRG y NO llama PFtotal."""
+    fake_dll = _make_fake_dll()
+    fake_dll.PFultimo.side_effect = [
+        b"OK,0000,0000,FD10001315,J-50260188-0",
+        b"OK,0,0000,2B,00,80,261222,120000,1,0,1612,0,649",
+        b"OK,0,0000,0,0,0,0,0,100000,1600,16000,0,0,0,0,0,0,0,0,0,0,0,0,0",  # PFsubtotal = 1160.00
+    ]
+    drv = NetsoftRigazsaDriver(
+        {"connection_type": "serial", "com_port": "3", "max_diff_abort_bs": 5.0},
+        dll_override=fake_dll,
+    )
+    res = drv.print_invoice({
+        "customer": {"name": "CLIENTE", "vat": "V12345678"},
+        "lines": [{"description": "PROD", "quantity": 1, "price_unit": 1000.0, "tax_rate": 16.0}],
+        "payments": [{"label": "PAGO", "amount": 2000.0}],
+        "expected_base_bs": 1724.14,
+        "expected_tax_bs": 275.86,
+        "expected_total_bs": 2000.00,
+    })
+    assert res["status"] == "error"
+    assert res["error_code"] == "TOTAL_MISMATCH"
+    fake_dll.PFcanceladocRG.assert_called_once()
+    fake_dll.PFtotal.assert_not_called()

@@ -52,6 +52,7 @@ class TestingHub:
         custom_number: Optional[str] = None,
         custom_serial: Optional[str] = None,
         extra: Optional[Dict[str, Any]] = None,
+        payload: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         testing_cfg = self._config.get("testing", {})
         serial = custom_serial or testing_cfg.get("simulated_serial", "Z1A0000001")
@@ -63,6 +64,62 @@ class TestingHub:
                 doc_num = self._config.next_testing_sequence("next_credit_note_number")
             elif operation == "fiscal_z_report":
                 doc_num = self._config.next_testing_sequence("next_z_number")
+
+        extra_data: Dict[str, Any] = dict(extra or {})
+        payload = payload or {}
+        now_date = time.strftime("%y%m%d")
+        now_time = time.strftime("%H%M%S")
+
+        if operation == "fiscal_invoice" and "fiscal_comparison" not in extra_data:
+            exp_base = float(payload.get("expected_base_bs") or 0.0)
+            exp_tax = float(payload.get("expected_tax_bs") or 0.0)
+            exp_total = float(payload.get("expected_total_bs") or 0.0)
+            sim_diff = float(extra_data.get("simulate_diff_bs") or 0.0)
+            if exp_total > 0:
+                prn_base = round(exp_base + sim_diff, 2)
+                prn_tax = round(exp_tax, 2)
+                prn_total = round(exp_total + sim_diff, 2)
+                extra_data["fiscal_comparison"] = {
+                    "printer_exempt_bs": 0.0,
+                    "printer_base_bs": prn_base,
+                    "printer_tax_bs": prn_tax,
+                    "printer_total_bs": prn_total,
+                    "odoo_base_bs": round(exp_base, 2),
+                    "odoo_tax_bs": round(exp_tax, 2),
+                    "odoo_total_bs": round(exp_total, 2),
+                    "diff_base_bs": round(prn_base - exp_base, 2),
+                    "diff_tax_bs": round(prn_tax - exp_tax, 2),
+                    "diff_total_bs": round(prn_total - exp_total, 2),
+                }
+            extra_data.setdefault("machine_date", now_date)
+            extra_data.setdefault("machine_time", now_time)
+            extra_data.setdefault("fiscal_machine_serial", serial)
+
+        elif operation in ("fiscal_x_report", "fiscal_z_report") and "summary" not in extra_data:
+            next_inv = max(int(testing_cfg.get("next_invoice_number", 1)) - 1, 0)
+            next_z = max(int(testing_cfg.get("next_z_number", 1)) - 1, 0)
+            extra_data.setdefault("report", "X" if operation == "fiscal_x_report" else "Z")
+            extra_data.setdefault("fiscal_machine_serial", serial)
+            extra_data.setdefault("period_invoice_count", str(next_inv))
+            extra_data.setdefault("last_invoice_number", f"{next_inv:08d}")
+            extra_data.setdefault("last_z_number", doc_num or f"{next_z:08d}")
+            extra_data.setdefault("machine_date", now_date)
+            extra_data.setdefault("machine_time", now_time)
+            extra_data["summary"] = {
+                "report_date": now_date,
+                "report_time": now_time,
+                "sales_exempt_bs": 0.0,
+                "sales_base_bs": 0.0,
+                "sales_tax_bs": 0.0,
+                "sales_total_bs": 0.0,
+                "cn_exempt_bs": 0.0,
+                "cn_base_bs": 0.0,
+                "cn_tax_bs": 0.0,
+                "cn_total_bs": 0.0,
+                "discounts_total_bs": 0.0,
+                "net_total_bs": 0.0,
+            }
+
         return {
             "status": "ok",
             "mode": "testing",
@@ -75,7 +132,7 @@ class TestingHub:
             "data": {
                 "simulated": True,
                 "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-                **(extra or {}),
+                **extra_data,
             },
         }
 
@@ -108,7 +165,7 @@ class TestingHub:
         if testing_cfg.get("auto_respond", False):
             default_outcome = testing_cfg.get("default_outcome", "ok")
             if default_outcome == "ok":
-                resp = self._build_ok_response(job_uuid, operation)
+                resp = self._build_ok_response(job_uuid, operation, payload=payload)
             else:
                 resp = self._build_error_response(
                     job_uuid,
@@ -145,6 +202,7 @@ class TestingHub:
                     custom_number=dec.get("fiscal_document_number"),
                     custom_serial=dec.get("fiscal_machine_serial"),
                     extra=dec.get("extra"),
+                    payload=payload,
                 )
             else:
                 resp = self._build_error_response(

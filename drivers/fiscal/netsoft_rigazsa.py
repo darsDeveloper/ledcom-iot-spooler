@@ -220,6 +220,113 @@ def _parse_dll_response(raw_bytes: bytes | None) -> Tuple[bool, str, str, List[s
     return False, head, f"Respuesta inesperada de DLL: {text}", parts
 
 
+def _parse_rigazsa_amount(raw: Any) -> float:
+    """Parsea montos devueltos por PFsubtotal / PFrepx / PFrepz (centavos enteros o decimales)."""
+    s = str(raw or "").strip()
+    if not s:
+        return 0.0
+    neg = s.startswith("-")
+    if neg:
+        s = s[1:].strip()
+    try:
+        if "." in s or "," in s:
+            val = float(s.replace(",", "."))
+        else:
+            digits = re.sub(r"\D", "", s)
+            if not digits:
+                return 0.0
+            val = int(digits) / 100.0
+        return round(-val if neg else val, 2)
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def _parse_subtotal_fields(raw_fields: List[str]) -> Dict[str, float]:
+    """
+    Parsea los 22 campos de PFsubtotal() + PFultimo() (Manual NetSoft v1.0, pág. 10-11):
+      0: Exento, 1: Percibido,
+      2-4: Base/Tasa/IVA Reducido, 5-7: Base/Tasa/IVA General, 8-10: Base/Tasa/IVA Aumentado,
+      11-21: Descuentos (Exento, Percibido, Reducido, General, Aumentado).
+    """
+    vals = _strip_status_prefix(raw_fields, min_data_len=22)
+    if len(vals) < 11:
+        return {}
+
+    def _g(idx: int) -> float:
+        return _parse_rigazsa_amount(vals[idx]) if idx < len(vals) else 0.0
+
+    sales_exempt = _g(0)
+    sales_perceived = _g(1)
+    sales_base = round(_g(2) + _g(5) + _g(8), 2)
+    sales_tax = round(_g(4) + _g(7) + _g(10), 2)
+
+    disc_exempt = _g(11)
+    disc_perceived = _g(12)
+    disc_base = round(_g(13) + _g(16) + _g(19), 2)
+    disc_tax = round(_g(15) + _g(18) + _g(21), 2)
+
+    net_exempt = round(sales_exempt + sales_perceived - disc_exempt - disc_perceived, 2)
+    net_base = round(sales_base - disc_base, 2)
+    net_tax = round(sales_tax - disc_tax, 2)
+    net_total = round(net_exempt + net_base + net_tax, 2)
+    return {
+        "printer_exempt_bs": net_exempt,
+        "printer_base_bs": round(net_exempt + net_base, 2),
+        "printer_taxable_base_bs": net_base,
+        "printer_tax_bs": net_tax,
+        "printer_total_bs": net_total,
+    }
+
+
+def _parse_xz_report_fields(raw_fields: List[str]) -> Dict[str, Any]:
+    """
+    Parsea los 35 campos de PFrepx() / PFrepz() + PFultimo() (Manual NetSoft v1.0, pág. 25-27):
+      0: Fecha (AAMMDD), 1: Hora (HHMMSS),
+      2-12: Ventas (Exento, Percibido, Red Base/Tasa/IVA, Gen Base/Tasa/IVA, Aum Base/Tasa/IVA),
+      13-23: Notas de Crédito (misma estructura),
+      24-34: Descuentos (misma estructura).
+    """
+    vals = _strip_status_prefix(raw_fields, min_data_len=35)
+    if len(vals) < 13:
+        return {}
+
+    def _g(idx: int) -> float:
+        return _parse_rigazsa_amount(vals[idx]) if idx < len(vals) else 0.0
+
+    sales_exempt = round(_g(2) + _g(3), 2)
+    sales_base_taxable = round(_g(4) + _g(7) + _g(10), 2)
+    sales_base = round(sales_exempt + sales_base_taxable, 2)
+    sales_tax = round(_g(6) + _g(9) + _g(12), 2)
+    sales_total = round(sales_base + sales_tax, 2)
+
+    cn_exempt = round(_g(13) + _g(14), 2)
+    cn_base_taxable = round(_g(15) + _g(18) + _g(21), 2)
+    cn_base = round(cn_exempt + cn_base_taxable, 2)
+    cn_tax = round(_g(17) + _g(20) + _g(23), 2)
+    cn_total = round(cn_base + cn_tax, 2)
+
+    disc_exempt = round(_g(24) + _g(25), 2)
+    disc_base = round(_g(26) + _g(29) + _g(32), 2)
+    disc_tax = round(_g(28) + _g(31) + _g(34), 2)
+    discounts_total = round(disc_exempt + disc_base + disc_tax, 2)
+
+    net_total = round(sales_total - cn_total - discounts_total, 2)
+    return {
+        "report_date": vals[0] if len(vals) > 0 else "",
+        "report_time": vals[1] if len(vals) > 1 else "",
+        "sales_exempt_bs": sales_exempt,
+        "sales_base_bs": sales_base,
+        "sales_tax_bs": sales_tax,
+        "sales_total_bs": sales_total,
+        "cn_exempt_bs": cn_exempt,
+        "cn_base_bs": cn_base,
+        "cn_tax_bs": cn_tax,
+        "cn_total_bs": cn_total,
+        "discounts_total_bs": discounts_total,
+        "net_total_bs": net_total,
+    }
+
+
 class NetsoftRigazsaDriver(BaseFiscalDriver):
     """Implementación completa del protocolo DLL NetSoft Rigazsa v1.0."""
 
@@ -305,6 +412,12 @@ class NetsoftRigazsaDriver(BaseFiscalDriver):
                 "label": "Cerrar puerto al finalizar cada operación",
                 "type": "boolean",
                 "default": False,
+            },
+            {
+                "key": "max_diff_abort_bs",
+                "label": "Diferencia máxima para abortar factura (Bs.)",
+                "type": "text",
+                "default": "5.0",
             },
         ]
 
@@ -549,6 +662,48 @@ class NetsoftRigazsaDriver(BaseFiscalDriver):
                         self._call("PFcanceladocRG")
                         return {"status": "error", "error_code": code, "error_message": msg}
 
+            # 4.5. Cotejo de totales con PFsubtotal() ANTES de pagos y cierre definitivo
+            fiscal_comparison: Dict[str, Any] = {}
+            printer_total_bs: Optional[float] = None
+            ok_sub, _, _, sub_fields = self._call_and_read_ultimo("PFsubtotal")
+            if ok_sub and sub_fields:
+                parsed_sub = _parse_subtotal_fields(sub_fields)
+                if parsed_sub:
+                    printer_total_bs = parsed_sub["printer_total_bs"]
+                    fiscal_comparison.update(parsed_sub)
+                    exp_total = payload.get("expected_total_bs")
+                    if exp_total is not None and float(exp_total) > 0:
+                        exp_base = round(float(payload.get("expected_base_bs") or 0.0), 2)
+                        exp_tax = round(float(payload.get("expected_tax_bs") or 0.0), 2)
+                        exp_total_f = round(float(exp_total), 2)
+                        diff_base = round(parsed_sub["printer_base_bs"] - exp_base, 2)
+                        diff_tax = round(parsed_sub["printer_tax_bs"] - exp_tax, 2)
+                        diff_total = round(printer_total_bs - exp_total_f, 2)
+                        fiscal_comparison.update({
+                            "odoo_base_bs": exp_base,
+                            "odoo_tax_bs": exp_tax,
+                            "odoo_total_bs": exp_total_f,
+                            "diff_base_bs": diff_base,
+                            "diff_tax_bs": diff_tax,
+                            "diff_total_bs": diff_total,
+                        })
+                        try:
+                            max_diff = float(self.settings.get("max_diff_abort_bs", 5.0))
+                        except (ValueError, TypeError):
+                            max_diff = 5.0
+                        if abs(diff_total) > max_diff:
+                            self._call("PFcanceladocRG")
+                            return {
+                                "status": "error",
+                                "error_code": "TOTAL_MISMATCH",
+                                "error_message": (
+                                    f"Diferencia grave detectada antes de imprimir: "
+                                    f"Odoo Bs. {exp_total_f:,.2f} vs Impresora Bs. {printer_total_bs:,.2f} "
+                                    f"(Dif: {diff_total:+.2f} Bs., límite {max_diff:.2f} Bs.). Documento cancelado."
+                                ),
+                                "data": {"fiscal_comparison": fiscal_comparison},
+                            }
+
             # 5. Pagos e IGTF
             igtf_base = float(payload.get("igtf_base_amount") or 0.0)
             if igtf_base > 0:
@@ -557,8 +712,17 @@ class NetsoftRigazsaDriver(BaseFiscalDriver):
                     self._call("PFcanceladocRG")
                     return {"status": "error", "error_code": code, "error_message": f"Error aplicando IGTF: {msg}"}
 
-            for pay in payload.get("payments") or []:
-                amt = float(pay.get("amount") or 0.0)
+            pay_amounts = [round(float(p.get("amount") or 0.0), 2) for p in (payload.get("payments") or []) if float(p.get("amount") or 0.0) > 0]
+            # Si PFsubtotal() devolvió el total exacto y difiere por céntimos de los pagos, ajustar el último pago
+            if printer_total_bs is not None and printer_total_bs > 0 and pay_amounts:
+                igtf_tax = round(igtf_base * 0.03, 2) if igtf_base > 0 else 0.0
+                target_pay = round(printer_total_bs + igtf_tax, 2)
+                sum_pays = round(sum(pay_amounts), 2)
+                pay_diff = round(target_pay - sum_pays, 2)
+                if 0.0 < abs(pay_diff) <= 1.0 and (pay_amounts[-1] + pay_diff) > 0:
+                    pay_amounts[-1] = round(pay_amounts[-1] + pay_diff, 2)
+
+            for amt in pay_amounts:
                 if amt > 0:
                     ok, code, msg, _ = self._call("PFpagoMonto", _fmt_cents_int(amt))
                     if not ok:
@@ -581,12 +745,17 @@ class NetsoftRigazsaDriver(BaseFiscalDriver):
             if should_drawer:
                 self._call("PFGaveta")
 
-            # 9. Lectura del N° de factura emitida y serial
+            # 9. Lectura del N° de factura emitida y serial (fallback al pre-check si el puerto está ocupado cortando)
             post = self._read_serial_and_counters()
+            serial = post.get("fiscal_machine_serial") or pre.get("fiscal_machine_serial")
+            if serial:
+                post["fiscal_machine_serial"] = serial
+            if fiscal_comparison:
+                post["fiscal_comparison"] = fiscal_comparison
             return {
                 "status": "ok",
                 "fiscal_document_number": post.get("last_invoice_number"),
-                "fiscal_machine_serial": post.get("fiscal_machine_serial"),
+                "fiscal_machine_serial": serial,
                 "data": post,
             }
         finally:
@@ -598,6 +767,7 @@ class NetsoftRigazsaDriver(BaseFiscalDriver):
             return err
         limits = self._limits()
         try:
+            pre = self._read_serial_and_counters()
             cust = payload.get("customer") or {}
             razon = _clean_ascii(cust.get("name", ""), limits["razon_social"])
             rif = _clean_ascii(cust.get("vat", ""), 12)
@@ -639,13 +809,16 @@ class NetsoftRigazsaDriver(BaseFiscalDriver):
                 return {"status": "error", "error_code": code, "error_message": msg}
 
             post = self._read_serial_and_counters()
+            serial = post.get("fiscal_machine_serial") or pre.get("fiscal_machine_serial")
+            if serial:
+                post["fiscal_machine_serial"] = serial
             ok_t, _, _, t_fields = self._call_and_read_ultimo("PFestatus", "T")
             last_nc = _pad_fiscal_doc(t_fields[-1]) if ok_t and t_fields else None
             post["last_credit_note_number"] = last_nc
             return {
                 "status": "ok",
                 "fiscal_document_number": last_nc,
-                "fiscal_machine_serial": post.get("fiscal_machine_serial"),
+                "fiscal_machine_serial": serial,
                 "data": post,
             }
         finally:
@@ -659,7 +832,16 @@ class NetsoftRigazsaDriver(BaseFiscalDriver):
             ok, code, msg, fields = self._call_and_read_ultimo("PFrepx")
             if not ok:
                 return {"status": "error", "error_code": code, "error_message": msg}
-            return {"status": "ok", "data": {"report": "X", "fields": fields}}
+            summary = _parse_xz_report_fields(fields)
+            post = self._read_serial_and_counters()
+            ok_t, _, _, t_fields = self._call_and_read_ultimo("PFestatus", "T")
+            if ok_t and t_fields:
+                post["last_credit_note_number"] = _pad_fiscal_doc(t_fields[-1])
+            return {
+                "status": "ok",
+                "fiscal_machine_serial": post.get("fiscal_machine_serial"),
+                "data": {"report": "X", "fields": fields, "summary": summary, **post},
+            }
         finally:
             self._maybe_close()
 
@@ -671,12 +853,16 @@ class NetsoftRigazsaDriver(BaseFiscalDriver):
             ok, code, msg, fields = self._call_and_read_ultimo("PFrepz")
             if not ok:
                 return {"status": "error", "error_code": code, "error_message": msg}
+            summary = _parse_xz_report_fields(fields)
             post = self._read_serial_and_counters()
+            ok_t, _, _, t_fields = self._call_and_read_ultimo("PFestatus", "T")
+            if ok_t and t_fields:
+                post["last_credit_note_number"] = _pad_fiscal_doc(t_fields[-1])
             return {
                 "status": "ok",
                 "fiscal_document_number": post.get("last_z_number"),
                 "fiscal_machine_serial": post.get("fiscal_machine_serial"),
-                "data": {"report": "Z", "fields": fields, **post},
+                "data": {"report": "Z", "fields": fields, "summary": summary, **post},
             }
         finally:
             self._maybe_close()

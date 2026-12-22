@@ -42,6 +42,9 @@ class FiscalInvoiceRequest(BaseModel):
     extra_lines: List[str] = Field(default_factory=list)
     barcode: Optional[str] = None
     open_drawer: Optional[bool] = None
+    expected_base_bs: Optional[float] = None
+    expected_tax_bs: Optional[float] = None
+    expected_total_bs: Optional[float] = None
 
 
 class FiscalCreditNoteRequest(BaseModel):

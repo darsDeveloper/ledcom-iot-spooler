@@ -69,6 +69,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
             "open_drawer_on_invoice": False,
             "cut_paper": True,
             "auto_close_port": False,
+            "max_diff_abort_bs": 5.0,
         },
     },
     "receipt_printer": {
