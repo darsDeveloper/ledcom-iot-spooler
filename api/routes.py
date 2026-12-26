@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import hashlib
 import secrets
 import time
 from typing import Any, Callable, Dict, Optional
@@ -75,6 +76,12 @@ def create_app(
             raise HTTPException(status_code=401, detail="Acceso restringido: ingrese la clave local de administrador.")
         return x_iot_admin_token or ""
 
+    def _token_fingerprint(token: Optional[str]) -> str:
+        tok = str(token or "").strip()
+        if not tok:
+            return ""
+        return hashlib.sha256(tok.encode("utf-8")).hexdigest()[:12]
+
     def require_admin_or_odoo_token(
         x_iot_admin_token: Optional[str] = Header(default=None),
         x_ledcom_iot_token: Optional[str] = Header(default=None),
@@ -85,6 +92,22 @@ def create_app(
         if expected_odoo_token and x_ledcom_iot_token and secrets.compare_digest(x_ledcom_iot_token, expected_odoo_token):
             return "odoo"
         raise HTTPException(status_code=401, detail="Acceso restringido: ingrese la clave local de administrador.")
+
+    def require_matching_terminal_token(
+        x_iot_admin_token: Optional[str] = Header(default=None),
+        x_ledcom_iot_token: Optional[str] = Header(default=None),
+    ) -> str:
+        if _is_valid_token(x_iot_admin_token):
+            return x_iot_admin_token or ""
+        expected_odoo_token = str((config.get("odoo") or {}).get("api_token") or "").strip()
+        if not expected_odoo_token:
+            return "local_unpaired"
+        if x_ledcom_iot_token and secrets.compare_digest(str(x_ledcom_iot_token).strip(), expected_odoo_token):
+            return "odoo"
+        raise HTTPException(
+            status_code=401,
+            detail="Token de Terminal IoT no coincide con este Spooler local.",
+        )
 
     @app.post("/auth/login")
     def auth_login(body: LoginPayload) -> Dict[str, Any]:
@@ -133,6 +156,7 @@ def create_app(
             "mode": config.get("mode", "testing"),
             "terminal_id": str(odoo_cfg.get("terminal_id") or ""),
             "terminal_name": odoo_cfg.get("terminal_name") or "",
+            "token_fingerprint": _token_fingerprint(odoo_cfg.get("api_token")),
             "cashbox_id": odoo_cfg.get("cashbox_id"),
             "cashbox_name": odoo_cfg.get("cashbox_name") or "",
             "odoo_connected": odoo_sync.connected,
@@ -181,11 +205,17 @@ def create_app(
     # Endpoints Fiscales (síncronos para Browser -> 127.0.0.1:8899)
     # ------------------------------------------------------------------
     @app.post("/fiscal/invoice")
-    def fiscal_invoice(req: FiscalInvoiceRequest) -> Dict[str, Any]:
+    def fiscal_invoice(
+        req: FiscalInvoiceRequest,
+        _tok: str = Depends(require_matching_terminal_token),
+    ) -> Dict[str, Any]:
         return spooler.execute("fiscal_invoice", req.model_dump(), job_uuid=req.job_uuid, allow_idempotency=True)
 
     @app.post("/fiscal/credit-note")
-    def fiscal_credit_note(req: FiscalCreditNoteRequest) -> Dict[str, Any]:
+    def fiscal_credit_note(
+        req: FiscalCreditNoteRequest,
+        _tok: str = Depends(require_matching_terminal_token),
+    ) -> Dict[str, Any]:
         return spooler.execute("fiscal_credit_note", req.model_dump(), job_uuid=req.job_uuid, allow_idempotency=True)
 
     @app.post("/fiscal/x-report")
@@ -216,11 +246,17 @@ def create_app(
     # Impresión Directa RAW (Tickets 80mm USB & Etiquetas)
     # ------------------------------------------------------------------
     @app.post("/receipt/print")
-    def receipt_print(req: ReceiptPrintRequest) -> Dict[str, Any]:
+    def receipt_print(
+        req: ReceiptPrintRequest,
+        _tok: str = Depends(require_matching_terminal_token),
+    ) -> Dict[str, Any]:
         return spooler.execute("receipt_ticket", req.model_dump(), job_uuid=req.job_uuid, allow_idempotency=False)
 
     @app.post("/label/print")
-    def label_print(req: LabelPrintRequest) -> Dict[str, Any]:
+    def label_print(
+        req: LabelPrintRequest,
+        _tok: str = Depends(require_matching_terminal_token),
+    ) -> Dict[str, Any]:
         return spooler.execute("product_label", req.model_dump(), job_uuid=req.job_uuid, allow_idempotency=False)
 
     # ------------------------------------------------------------------
