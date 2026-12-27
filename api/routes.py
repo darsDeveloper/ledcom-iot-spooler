@@ -199,8 +199,15 @@ def create_app(
     def dashboard_home():
         index_file = STATIC_DIR / "index.html"
         if not index_file.exists():
-            return {"status": "ok", "service": "LEDCOM IoT Spooler"}
+            return {"status": "ok", "service": "LEDCOM IoT"}
         return FileResponse(str(index_file), headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
+
+    @app.get("/logo.png")
+    def dashboard_logo():
+        logo_file = STATIC_DIR / "logo.png"
+        if not logo_file.exists():
+            raise HTTPException(status_code=404, detail="Logo no encontrado")
+        return FileResponse(str(logo_file), media_type="image/png")
 
     @app.get("/health")
     def health() -> Dict[str, Any]:

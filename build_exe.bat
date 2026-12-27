@@ -10,6 +10,7 @@ cd /d "%~dp0"
     --name "LEDCOM-IoT-Spooler" ^
     --add-data "VERSION;." ^
     --add-data "ui\static\index.html;ui\static" ^
+    --add-data "ui\static\logo.png;ui\static" ^
     --add-binary "drivers\fiscal\dlls\rigazsaNetsoft-x64.dll;drivers\fiscal\dlls" ^
     --add-binary "drivers\fiscal\dlls\rigazsaNetsoft.dll;drivers\fiscal\dlls" ^
     --hidden-import "uvicorn.logging" ^
