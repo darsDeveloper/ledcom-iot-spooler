@@ -40,17 +40,10 @@ def _parse_semver(version_str: str) -> Tuple[int, ...]:
 
 
 def is_newer_version(current_ver: str, latest_tag: str) -> bool:
-    """Retorna True si latest_tag representa una versión mayor que current_ver (o distinto build si igual semver)."""
+    """Retorna True únicamente si la versión semántica de latest_tag es estrictamente mayor que current_ver."""
     cur_t = _parse_semver(current_ver)
     lat_t = _parse_semver(latest_tag)
-    if lat_t != cur_t:
-        return lat_t > cur_t
-    # Si el tag incluye fecha/commit diferente al string exacto de versión actual y no empieza por 'v' + current_ver exacto
-    cur_clean = current_ver.strip().lstrip("v")
-    lat_clean = str(latest_tag or "").strip().lstrip("v")
-    if not lat_clean:
-        return False
-    return lat_clean != cur_clean and "-" in lat_clean and lat_clean.startswith(cur_clean + "-")
+    return lat_t > cur_t
 
 
 def compute_file_sha256(path: Path) -> str:

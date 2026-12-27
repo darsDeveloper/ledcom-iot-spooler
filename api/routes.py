@@ -200,7 +200,7 @@ def create_app(
         index_file = STATIC_DIR / "index.html"
         if not index_file.exists():
             return {"status": "ok", "service": "LEDCOM IoT Spooler"}
-        return FileResponse(str(index_file))
+        return FileResponse(str(index_file), headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
 
     @app.get("/health")
     def health() -> Dict[str, Any]:
