@@ -23,7 +23,7 @@ def test_version_comparison():
     assert is_newer_version("1.1.0", "v1.1.0-20261227-abc1234") is True
     assert is_newer_version("1.2.0", "v1.1.0-20261227-abc1234") is False
     assert is_newer_version("1.1.0", "v1.1.0") is False
-    assert get_current_version() == "1.1.0"
+    assert get_current_version() == "1.1.1"
 
 
 def test_sha256_parsing_and_computation(tmp_path: Path):
@@ -50,4 +50,4 @@ def test_updates_endpoints_require_admin_pin(tmp_path: Path):
 
     # /health expone version actual
     h = client.get("/health").json()
-    assert h["version"] == "1.1.0"
+    assert h["version"] == "1.1.1"

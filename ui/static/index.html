@@ -84,6 +84,7 @@
       background: var(--card); border: 1px solid var(--border); border-radius: 12px;
       padding: 22px; width: 340px; max-width: 92vw;
     }
+    body:not(.mode-testing) .testing-only { display: none !important; }
   </style>
 </head>
 <body>
@@ -94,8 +95,6 @@
       <span id="badge-odoo" class="pill pill-off">Odoo Offline</span>
     </div>
     <div class="row" style="margin:0;">
-      <button class="btn btn-ok admin-only" onclick="switchMode('production')">Modo Producción</button>
-      <button class="btn btn-warn admin-only" onclick="switchMode('testing')">Modo Testing</button>
       <button id="btn-unlock" class="btn" onclick="openPinModal()">🔒 Desbloquear Admin</button>
       <button id="btn-lock" class="btn btn-sec admin-only" onclick="lockAdmin()">🔓 Bloquear</button>
     </div>
@@ -103,8 +102,8 @@
 
   <nav>
     <button id="nav-logs" class="active" onclick="openTab('tab-logs', this)">Actividad</button>
-    <button class="admin-only" onclick="openTab('tab-testing', this)">Consola Testing <span id="pending-badge"></span></button>
-    <button class="admin-only" onclick="openTab('tab-odoo', this)">Odoo (Terminal)</button>
+    <button id="nav-testing" class="admin-only testing-only" onclick="openTab('tab-testing', this)">Consola Testing <span id="pending-badge"></span></button>
+    <button id="nav-odoo" class="admin-only" onclick="openTab('tab-odoo', this)">Odoo (Terminal)</button>
     <button class="admin-only" onclick="openTab('tab-cashbox', this)">Caja (Fiscal)</button>
     <button class="admin-only" onclick="openTab('tab-fiscal', this)">Impresora Fiscal (Fabricantes)</button>
     <button class="admin-only" onclick="openTab('tab-backup', this)">Cortes X/Z &amp; Respaldo</button>
@@ -168,6 +167,17 @@
             Sin empresas sincronizadas aún.
           </div>
           <pre id="odoo-status-box">Cargando...</pre>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Entorno de Operación (Producción / Testing)</h3>
+        <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">
+          En <strong>Modo Producción</strong> las operaciones se envían directamente a la impresora física.
+          En <strong>Modo Testing</strong> se habilita la pestaña <em>Consola Testing</em> para simular respuestas sin gastar papel.
+        </p>
+        <div class="row">
+          <button class="btn btn-ok" onclick="switchMode('production')">Cambiar a Modo Producción</button>
+          <button class="btn btn-warn" onclick="switchMode('testing')">Cambiar a Modo Testing</button>
         </div>
       </div>
       <div class="card">
@@ -822,6 +832,15 @@
         const bm = document.getElementById("badge-mode");
         bm.textContent = h.mode === "production" ? "PRODUCCIÓN" : "MODO TESTING";
         bm.className = "pill " + (h.mode === "production" ? "pill-prod" : "pill-test");
+
+        const isTesting = h.mode === "testing";
+        document.body.classList.toggle("mode-testing", isTesting);
+        if (!isTesting) {
+          const testTab = document.getElementById("tab-testing");
+          if (testTab && testTab.classList.contains("active")) {
+            openTab("tab-odoo", document.getElementById("nav-odoo"));
+          }
+        }
 
         const bo = document.getElementById("badge-odoo");
         const boxTag = h.cashbox_linked && h.cashbox_name ? ` | Caja: ${h.cashbox_name}` : "";
