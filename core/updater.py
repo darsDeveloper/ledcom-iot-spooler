@@ -186,8 +186,11 @@ def download_and_verify_update(
 
 def launch_windows_self_update(new_exe_path: Path) -> Dict[str, Any]:
     """
-    Genera y lanza un script .bat desacoplado que espera a que el proceso actual cierre,
-    respalda el .exe anterior (.bak), lo reemplaza por el nuevo y relanza el servicio.
+    Genera y lanza un script PowerShell desacoplado que:
+      1. Espera a que termine el proceso Python y el bootloader padre de PyInstaller (--onefile).
+      2. Reintenta mover el .exe actual a .bak hasta que Windows libere el lock (hasta 30s).
+      3. Mueve el nuevo ejecutable a su lugar (con rollback automático si falla).
+      4. Relanza el nuevo LEDCOM-IoT-Spooler.exe y registra traza en logs/updater.log.
     """
     if not IS_FROZEN or sys.platform != "win32":
         return {
@@ -201,37 +204,72 @@ def launch_windows_self_update(new_exe_path: Path) -> Dict[str, Any]:
 
     current_exe = Path(sys.executable).resolve()
     backup_exe = current_exe.with_suffix(".exe.bak")
+    log_file = APP_DIR / "logs" / "updater.log"
     pid = os.getpid()
-    bat_path = new_exe_path.parent / "apply_update.bat"
+    ps1_path = new_exe_path.parent / "apply_update.ps1"
 
-    bat_content = (
-        "@echo off\r\n"
-        "setlocal\r\n"
-        f"set PID={pid}\r\n"
-        f'set "CURR={current_exe}"\r\n'
-        f'set "BAK={backup_exe}"\r\n'
-        f'set "NEW={new_exe_path.resolve()}"\r\n'
-        ":waitloop\r\n"
-        'tasklist /FI "PID eq %PID%" 2>NUL | find /I "%PID%" >NUL\r\n'
-        "if not errorlevel 1 (\r\n"
-        "  timeout /t 1 /nobreak >NUL\r\n"
-        "  goto waitloop\r\n"
-        ")\r\n"
-        "timeout /t 1 /nobreak >NUL\r\n"
-        'if exist "%BAK%" del /f /q "%BAK%"\r\n'
-        'move /y "%CURR%" "%BAK%" >NUL\r\n'
-        'move /y "%NEW%" "%CURR%" >NUL\r\n'
-        'if not exist "%CURR%" (\r\n'
-        '  if exist "%BAK%" move /y "%BAK%" "%CURR%" >NUL\r\n'
-        ")\r\n"
-        'start "" "%CURR%"\r\n'
-        'del "%~f0"\r\n'
+    def _ps_quote(p: Path) -> str:
+        return str(p).replace("'", "''")
+
+    ps1_content = (
+        "$ErrorActionPreference = 'Stop'\r\n"
+        f"$pidToWait = {pid}\r\n"
+        f"$curr = '{_ps_quote(current_exe)}'\r\n"
+        f"$bak  = '{_ps_quote(backup_exe)}'\r\n"
+        f"$new  = '{_ps_quote(new_exe_path.resolve())}'\r\n"
+        f"$log  = '{_ps_quote(log_file)}'\r\n"
+        f"$self = '{_ps_quote(ps1_path.resolve())}'\r\n"
+        "function Write-Log($msg) {\r\n"
+        "  $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'\r\n"
+        "  Add-Content -Path $log -Value \"$ts [UPDATER] $msg\" -Encoding UTF8 -ErrorAction SilentlyContinue\r\n"
+        "}\r\n"
+        "Write-Log \"Iniciando reemplazo de $curr (esperando PID $pidToWait)...\"\r\n"
+        "for ($i = 0; $i -lt 30; $i++) {\r\n"
+        "  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }\r\n"
+        "  Start-Sleep -Milliseconds 500\r\n"
+        "}\r\n"
+        "# Esperar a que el bootloader padre de PyInstaller (--onefile) suelte el lock del .exe\r\n"
+        "$swapped = $false\r\n"
+        "for ($attempt = 1; $attempt -le 30; $attempt++) {\r\n"
+        "  try {\r\n"
+        "    if (Test-Path $bak) { Remove-Item -Path $bak -Force -ErrorAction SilentlyContinue }\r\n"
+        "    Move-Item -Path $curr -Destination $bak -Force\r\n"
+        "    Move-Item -Path $new -Destination $curr -Force\r\n"
+        "    $swapped = $true\r\n"
+        "    Write-Log \"Binario reemplazado con exito en intento $attempt.\"\r\n"
+        "    break\r\n"
+        "  } catch {\r\n"
+        "    Write-Log \"Intento $attempt esperando lock: $($_.Exception.Message)\"\r\n"
+        "    if (-not (Test-Path $curr) -and (Test-Path $bak)) {\r\n"
+        "      Move-Item -Path $bak -Destination $curr -Force -ErrorAction SilentlyContinue\r\n"
+        "    }\r\n"
+        "    Start-Sleep -Seconds 1\r\n"
+        "  }\r\n"
+        "}\r\n"
+        "if (-not $swapped) {\r\n"
+        "  Write-Log \"ERROR: No se pudo reemplazar $curr tras 30 intentos. Restaurando.\"\r\n"
+        "  if (-not (Test-Path $curr) -and (Test-Path $bak)) {\r\n"
+        "    Move-Item -Path $bak -Destination $curr -Force -ErrorAction SilentlyContinue\r\n"
+        "  }\r\n"
+        "}\r\n"
+        "Write-Log \"Relanzando $curr...\"\r\n"
+        "Start-Process -FilePath $curr -WorkingDirectory (Split-Path $curr)\r\n"
+        "Remove-Item -Path $self -Force -ErrorAction SilentlyContinue\r\n"
     )
-    bat_path.write_text(bat_content, encoding="utf-8")
+    ps1_path.write_text(ps1_content, encoding="utf-8")
 
     creation_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
     subprocess.Popen(
-        ["cmd.exe", "/c", str(bat_path)],
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+            str(ps1_path),
+        ],
         creationflags=creation_flags,
         close_fds=True,
     )
