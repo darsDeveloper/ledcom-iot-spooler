@@ -1,4 +1,4 @@
-"""Cliente HTTPS saliente para sincronizar el Terminal IoT con Odoo 18."""
+"""Cliente HTTPS saliente para sincronizar el Terminal IoT (Global) y la Caja Fiscal (1-a-1) con Odoo 18."""
 from __future__ import annotations
 
 import contextlib
@@ -17,7 +17,7 @@ logger = logging.getLogger("ledcom_iot.odoo_sync")
 
 
 class OdooSyncWorker:
-    """Mantiene heartbeat, sincronización de caja y polling de jobs remotos hacia Odoo."""
+    """Mantiene heartbeat global, verificación 1-a-1 de Caja Fiscal y polling de jobs remotos hacia Odoo."""
 
     def __init__(
         self,
@@ -34,6 +34,7 @@ class OdooSyncWorker:
         self.last_sync_at: Optional[str] = None
         self.last_error: Optional[str] = None
         self._cached_fiscal_serial: Optional[str] = None
+        self._cached_fiscal_rif: Optional[str] = None
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -56,11 +57,53 @@ class OdooSyncWorker:
                 except Exception:
                     pass
 
-    def _headers(self, odoo_cfg: Dict[str, Any]) -> Dict[str, str]:
-        return {
+    def _headers(self, odoo_cfg: Dict[str, Any], cashbox_cfg: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+        headers = {
             "Content-Type": "application/json",
-            "X-LEDCOM-IOT-TOKEN": str(odoo_cfg.get("api_token") or ""),
+            "X-LEDCOM-IOT-TOKEN": str(odoo_cfg.get("api_token") or "").strip(),
         }
+        cb_tok = str((cashbox_cfg or self.config.get("cashbox", {})).get("api_token") or "").strip()
+        if cb_tok:
+            headers["X-LEDCOM-CASHBOX-TOKEN"] = cb_tok
+        return headers
+
+    def get_current_fiscal_identity(self, force_refresh: bool = False) -> Dict[str, str]:
+        """Obtiene serial y RIF de la máquina fiscal (producción real o simulado en testing)."""
+        mode = self.config.get("mode", "testing")
+        fiscal_cfg = self.config.get("fiscal", {})
+        if not bool(fiscal_cfg.get("enabled", True)):
+            self._cached_fiscal_serial = None
+            self._cached_fiscal_rif = None
+            return {"serial": "", "rif": ""}
+
+        if mode == "testing":
+            t_cfg = self.config.get("testing", {})
+            return {
+                "serial": str(t_cfg.get("simulated_serial") or "Z1A0000001").strip(),
+                "rif": str(t_cfg.get("simulated_rif") or "J-50260188-0").strip(),
+            }
+
+        if force_refresh or not self._cached_fiscal_serial or not self._cached_fiscal_rif:
+            try:
+                st = self.spooler.execute("fiscal_status", {}, allow_idempotency=False)
+                if st.get("status") == "ok":
+                    if st.get("fiscal_machine_serial"):
+                        self._cached_fiscal_serial = str(st["fiscal_machine_serial"]).strip()
+                    rif = (st.get("data") or {}).get("fiscalized_rif")
+                    if rif:
+                        self._cached_fiscal_rif = str(rif).strip()
+            except Exception:
+                pass
+        return {
+            "serial": self._cached_fiscal_serial or "",
+            "rif": self._cached_fiscal_rif or "",
+        }
+
+    def update_cached_fiscal_identity(self, serial: Optional[str] = None, rif: Optional[str] = None) -> None:
+        if serial:
+            self._cached_fiscal_serial = str(serial).strip()
+        if rif:
+            self._cached_fiscal_rif = str(rif).strip()
 
     @contextlib.contextmanager
     def _open_client(self, odoo_cfg: Dict[str, Any], timeout: float = 8.0):
@@ -79,14 +122,29 @@ class OdooSyncWorker:
                     pass
             yield client
 
+    def _apply_cashbox_response(self, data: Dict[str, Any]) -> None:
+        cb_patch: Dict[str, Any] = {
+            "cashbox_id": data.get("cashbox_id"),
+            "cashbox_name": data.get("cashbox_name") or "",
+            "company_id": data.get("company_id"),
+            "company_name": data.get("company_name") or "",
+            "company_vat": data.get("company_vat") or "",
+            "fiscal_print_mode": data.get("fiscal_print_mode") or "none",
+            "linked": bool(data.get("cashbox_linked", False)),
+            "rif_match": data.get("rif_match"),
+            "last_error": data.get("cashbox_error") or (data.get("message") if data.get("status") != "ok" else None),
+        }
+        self.config.update({"cashbox": cb_patch})
+
     def sync_now(self) -> Dict[str, Any]:
-        """Envía heartbeat inmediato a Odoo y actualiza configuración de caja vinculada."""
+        """Envía heartbeat global del Terminal a Odoo y actualiza empresas + estado de caja vinculada."""
         odoo_cfg = self.config.get("odoo", {})
+        cashbox_cfg = self.config.get("cashbox", {})
         url = (odoo_cfg.get("url") or "").rstrip("/")
-        token = odoo_cfg.get("api_token") or ""
+        token = (odoo_cfg.get("api_token") or "").strip()
         if not url or not token:
             self._set_connected(False)
-            self.last_error = "URL de Odoo o Token API no configurados"
+            self.last_error = "URL de Odoo o Token Global del Terminal no configurados"
             return {"status": "error", "message": self.last_error}
 
         fiscal_cfg = self.config.get("fiscal", {})
@@ -95,26 +153,16 @@ class OdooSyncWorker:
         server_cfg = self.config.get("server", {})
 
         mode = self.config.get("mode", "testing")
-        fiscal_enabled = bool(fiscal_cfg.get("enabled", True))
-        fiscal_serial = None
-        if mode == "production" and fiscal_enabled:
-            if not self._cached_fiscal_serial:
-                try:
-                    st = self.spooler.execute("fiscal_status", {}, allow_idempotency=False)
-                    if st.get("status") == "ok" and st.get("fiscal_machine_serial"):
-                        self._cached_fiscal_serial = str(st["fiscal_machine_serial"]).strip()
-                except Exception:
-                    pass
-            fiscal_serial = self._cached_fiscal_serial
-        elif not fiscal_enabled:
-            self._cached_fiscal_serial = None
+        ident = self.get_current_fiscal_identity(force_refresh=False)
 
         payload = {
             "mode": mode,
             "local_url": f"http://{server_cfg.get('host', '127.0.0.1')}:{server_cfg.get('port', 8899)}",
             "fiscal_vendor": fiscal_cfg.get("vendor", "netsoft"),
             "fiscal_model": fiscal_cfg.get("model", "rigazsa"),
-            "fiscal_serial": fiscal_serial or "",
+            "fiscal_serial": ident["serial"] if mode == "production" else "",
+            "fiscal_rif": ident["rif"],
+            "cashbox_api_token": str(cashbox_cfg.get("api_token") or "").strip(),
             "receipt_printer_name": receipt_cfg.get("printer_name", ""),
             "label_printer_name": label_cfg.get("printer_name", ""),
             "detected_printers": list_windows_printers(),
@@ -124,12 +172,11 @@ class OdooSyncWorker:
             with self._open_client(odoo_cfg, timeout=8.0) as client:
                 r = client.post(
                     f"{url}/ledcom_iot/api/v1/heartbeat",
-                    headers=self._headers(odoo_cfg),
+                    headers=self._headers(odoo_cfg, cashbox_cfg),
                     json=payload,
                 )
                 r.raise_for_status()
                 body = r.json()
-                # Odoo JSON-RPC o HTTP JSON directo
                 data = body.get("result", body) if isinstance(body, dict) else {}
                 if data.get("status") == "ok":
                     self._set_connected(True)
@@ -140,12 +187,12 @@ class OdooSyncWorker:
                         patch["terminal_id"] = str(data["terminal_id"])
                     if data.get("terminal_name"):
                         patch["terminal_name"] = data["terminal_name"]
-                    if data.get("cashbox_id") is not None:
-                        patch["cashbox_id"] = data["cashbox_id"]
-                    if data.get("cashbox_name") is not None:
-                        patch["cashbox_name"] = data["cashbox_name"]
+                    if "companies" in data:
+                        patch["companies"] = data.get("companies") or []
                     if patch:
                         self.config.update({"odoo": patch})
+                    if str(cashbox_cfg.get("api_token") or "").strip():
+                        self._apply_cashbox_response(data)
                     return {"status": "ok", "data": data}
                 self._set_connected(False)
                 self.last_error = data.get("message", "Respuesta inválida de Odoo")
@@ -156,11 +203,59 @@ class OdooSyncWorker:
             logger.warning("Heartbeat Odoo falló: %s", exc)
             return {"status": "error", "message": self.last_error}
 
-    def poll_and_process_once(self) -> int:
-        """Consulta trabajos pendientes en Odoo (Camino Cola Remota) y los ejecuta."""
+    def verify_cashbox(self) -> Dict[str, Any]:
+        """Verifica el Token API de la Caja contra Odoo y coteja el RIF de la máquina fiscal."""
         odoo_cfg = self.config.get("odoo", {})
+        cashbox_cfg = self.config.get("cashbox", {})
         url = (odoo_cfg.get("url") or "").rstrip("/")
-        token = odoo_cfg.get("api_token") or ""
+        term_token = (odoo_cfg.get("api_token") or "").strip()
+        cb_token = (cashbox_cfg.get("api_token") or "").strip()
+
+        if not url or not term_token:
+            return {"status": "error", "message": "Configure primero la conexión con Odoo (URL y Token Global del Terminal)."}
+        if not cb_token:
+            self.config.update({"cashbox": {
+                "cashbox_id": None,
+                "cashbox_name": "",
+                "company_id": None,
+                "company_name": "",
+                "company_vat": "",
+                "fiscal_print_mode": "none",
+                "linked": False,
+                "rif_match": None,
+                "last_error": "Token API de Caja no configurado.",
+            }})
+            return {"status": "error", "message": "Ingrese el Token API de la Caja."}
+
+        ident = self.get_current_fiscal_identity(force_refresh=True)
+        try:
+            with self._open_client(odoo_cfg, timeout=10.0) as client:
+                r = client.post(
+                    f"{url}/ledcom_iot/api/v1/cashbox/verify",
+                    headers=self._headers(odoo_cfg, cashbox_cfg),
+                    json={
+                        "cashbox_api_token": cb_token,
+                        "fiscal_rif": ident["rif"],
+                    },
+                )
+                r.raise_for_status()
+                body = r.json()
+                data = body.get("result", body) if isinstance(body, dict) else {}
+                self._apply_cashbox_response(data)
+                data["printer_rif"] = ident["rif"]
+                data["printer_serial"] = ident["serial"]
+                return data
+        except Exception as exc:
+            err_msg = str(exc)
+            self.config.update({"cashbox": {"linked": False, "last_error": err_msg}})
+            return {"status": "error", "message": err_msg}
+
+    def poll_and_process_once(self) -> int:
+        """Consulta trabajos pendientes en Odoo (Cola Remota) enviando Token Global + Token de Caja."""
+        odoo_cfg = self.config.get("odoo", {})
+        cashbox_cfg = self.config.get("cashbox", {})
+        url = (odoo_cfg.get("url") or "").rstrip("/")
+        token = (odoo_cfg.get("api_token") or "").strip()
         if not odoo_cfg.get("enabled") or not url or not token:
             return 0
 
@@ -169,7 +264,7 @@ class OdooSyncWorker:
             with self._open_client(odoo_cfg, timeout=10.0) as client:
                 r = client.get(
                     f"{url}/ledcom_iot/api/v1/jobs/pending",
-                    headers=self._headers(odoo_cfg),
+                    headers=self._headers(odoo_cfg, cashbox_cfg),
                 )
                 r.raise_for_status()
                 body = r.json()
@@ -184,7 +279,7 @@ class OdooSyncWorker:
                     res = self.spooler.execute(op, payload, job_uuid=jid)
                     client.post(
                         f"{url}/ledcom_iot/api/v1/jobs/{jid}/result",
-                        headers=self._headers(odoo_cfg),
+                        headers=self._headers(odoo_cfg, cashbox_cfg),
                         json=res,
                     )
                     processed += 1

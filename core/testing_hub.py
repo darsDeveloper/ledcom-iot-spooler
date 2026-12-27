@@ -56,6 +56,7 @@ class TestingHub:
     ) -> Dict[str, Any]:
         testing_cfg = self._config.get("testing", {})
         serial = custom_serial or testing_cfg.get("simulated_serial", "Z1A0000001")
+        sim_rif = str(testing_cfg.get("simulated_rif") or "J-50260188-0").strip()
         doc_num = custom_number
         if not doc_num:
             if operation == "fiscal_invoice":
@@ -94,6 +95,20 @@ class TestingHub:
             extra_data.setdefault("machine_date", now_date)
             extra_data.setdefault("machine_time", now_time)
             extra_data.setdefault("fiscal_machine_serial", serial)
+            extra_data.setdefault("fiscalized_rif", sim_rif)
+
+        elif operation == "fiscal_status":
+            extra_data.setdefault("fiscal_machine_serial", serial)
+            extra_data.setdefault("fiscalized_rif", sim_rif)
+            extra_data.setdefault("machine_state_code", "00")
+            extra_data.setdefault("machine_state_label", "Listo (Simulado)")
+            extra_data.setdefault("machine_date", now_date)
+            extra_data.setdefault("machine_time", now_time)
+            next_inv = max(int(testing_cfg.get("next_invoice_number", 1)) - 1, 0)
+            next_z = max(int(testing_cfg.get("next_z_number", 1)) - 1, 0)
+            extra_data.setdefault("period_invoice_count", str(next_inv))
+            extra_data.setdefault("last_invoice_number", f"{next_inv:08d}")
+            extra_data.setdefault("last_z_number", f"{next_z:08d}")
 
         elif operation in ("fiscal_x_report", "fiscal_z_report") and "summary" not in extra_data:
             next_inv = max(int(testing_cfg.get("next_invoice_number", 1)) - 1, 0)

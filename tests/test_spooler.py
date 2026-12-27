@@ -152,3 +152,51 @@ def test_health_and_fiscal_catalog(tmp_path: Path):
     assert h["status"] == "ok"
     cat = client.get("/catalog/fiscal").json()["vendors"]
     assert any(v["vendor_id"] == "netsoft" and v["model_id"] == "rigazsa" for v in cat)
+
+
+def test_double_token_isolation_and_rif_check(tmp_path: Path):
+    cfg, _hub, _spooler, client = _build_env(tmp_path)
+    cfg.set_mode("testing")
+    cfg.update({
+        "testing": {"auto_respond": True, "simulated_rif": "J-50260188-0"},
+        "odoo": {"api_token": "TERM_GLOBAL_TOK"},
+        "cashbox": {
+            "api_token": "CASHBOX_FISCAL_TOK",
+            "company_name": "LEDCOM TECHNO STORE, C.A.",
+            "company_vat": "J502601880",
+            "linked": True,
+            "rif_match": True,
+        },
+    })
+
+    # 1. RAW /receipt/print acepta Token Global del Terminal (multi-empresa) sin token de caja
+    r_raw_bad = client.post("/receipt/print", json={"title": "TEST"}, headers={"X-LEDCOM-IOT-TOKEN": "WRONG"})
+    assert r_raw_bad.status_code == 401
+    r_raw_ok = client.post("/receipt/print", json={"title": "TEST"}, headers={"X-LEDCOM-IOT-TOKEN": "TERM_GLOBAL_TOK"})
+    assert r_raw_ok.status_code == 200
+
+    # 2. Fiscal /fiscal/x-report exige Token de Caja (rechaza si solo viene Token Global o token de otra caja)
+    r_fisc_no_cb = client.post("/fiscal/x-report", headers={"X-LEDCOM-IOT-TOKEN": "TERM_GLOBAL_TOK"})
+    assert r_fisc_no_cb.status_code == 401
+    r_fisc_wrong_cb = client.post("/fiscal/x-report", headers={"X-LEDCOM-CASHBOX-TOKEN": "OTRA_CAJA"})
+    assert r_fisc_wrong_cb.status_code == 401
+    r_fisc_ok = client.post("/fiscal/x-report", headers={"X-LEDCOM-CASHBOX-TOKEN": "CASHBOX_FISCAL_TOK"})
+    assert r_fisc_ok.status_code == 200
+
+    # 3. GET /fiscal/status en Testing devuelve simulated_rif y rif_check coincidente
+    admin_h = _login_headers(client, "1234")
+    st = client.get("/fiscal/status", headers=admin_h).json()
+    assert st["status"] == "ok"
+    assert st["data"]["fiscalized_rif"] == "J-50260188-0"
+    assert st["data"]["rif_check"]["rif_match"] is True
+
+    # 4. Bloqueo SENIAT en producción si el RIF no coincide
+    cfg.set_mode("production")
+    cfg.update({"cashbox": {"rif_match": False, "last_error": "RIF no coincide"}})
+    r_rif_block = client.post("/fiscal/x-report", headers={"X-LEDCOM-CASHBOX-TOKEN": "CASHBOX_FISCAL_TOK"})
+    assert r_rif_block.status_code == 403
+
+    # 5. PC sin impresora fiscal (fiscal.enabled = False): bloquea fiscal (403) pero RAW sigue OK (200)
+    cfg.update({"fiscal": {"enabled": False}})
+    assert client.post("/fiscal/x-report", headers={"X-LEDCOM-CASHBOX-TOKEN": "CASHBOX_FISCAL_TOK"}).status_code == 403
+    assert client.post("/receipt/print", json={"title": "RAW OK"}, headers={"X-LEDCOM-IOT-TOKEN": "TERM_GLOBAL_TOK"}).status_code == 200

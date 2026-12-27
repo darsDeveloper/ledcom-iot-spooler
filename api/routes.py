@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import hashlib
+import re
 import secrets
 import time
 from typing import Any, Callable, Dict, Optional
@@ -82,14 +83,21 @@ def create_app(
             return ""
         return hashlib.sha256(tok.encode("utf-8")).hexdigest()[:12]
 
+    def _norm_rif(val: Optional[str]) -> str:
+        return re.sub(r"[^A-Z0-9]", "", str(val or "").upper())
+
     def require_admin_or_odoo_token(
         x_iot_admin_token: Optional[str] = Header(default=None),
         x_ledcom_iot_token: Optional[str] = Header(default=None),
+        x_ledcom_cashbox_token: Optional[str] = Header(default=None),
     ) -> str:
         if _is_valid_token(x_iot_admin_token):
             return x_iot_admin_token or ""
-        expected_odoo_token = str((config.get("odoo") or {}).get("api_token") or "")
-        if expected_odoo_token and x_ledcom_iot_token and secrets.compare_digest(x_ledcom_iot_token, expected_odoo_token):
+        expected_cb = str((config.get("cashbox") or {}).get("api_token") or "").strip()
+        if expected_cb and x_ledcom_cashbox_token and secrets.compare_digest(str(x_ledcom_cashbox_token).strip(), expected_cb):
+            return "cashbox"
+        expected_odoo_token = str((config.get("odoo") or {}).get("api_token") or "").strip()
+        if expected_odoo_token and x_ledcom_iot_token and secrets.compare_digest(str(x_ledcom_iot_token).strip(), expected_odoo_token):
             return "odoo"
         raise HTTPException(status_code=401, detail="Acceso restringido: ingrese la clave local de administrador.")
 
@@ -97,6 +105,7 @@ def create_app(
         x_iot_admin_token: Optional[str] = Header(default=None),
         x_ledcom_iot_token: Optional[str] = Header(default=None),
     ) -> str:
+        """Autenticación Global del Terminal IoT (Tickets 80mm & Etiquetas RAW multi-empresa)."""
         if _is_valid_token(x_iot_admin_token):
             return x_iot_admin_token or ""
         expected_odoo_token = str((config.get("odoo") or {}).get("api_token") or "").strip()
@@ -106,8 +115,47 @@ def create_app(
             return "odoo"
         raise HTTPException(
             status_code=401,
-            detail="Token de Terminal IoT no coincide con este Spooler local.",
+            detail="Token Global del Terminal IoT no coincide con este Spooler local.",
         )
+
+    def require_matching_cashbox_token(
+        x_iot_admin_token: Optional[str] = Header(default=None),
+        x_ledcom_cashbox_token: Optional[str] = Header(default=None),
+        x_ledcom_iot_token: Optional[str] = Header(default=None),
+    ) -> str:
+        """Autenticación estricta 1-a-1 de la Caja para operaciones Fiscales (SENIAT)."""
+        if not bool((config.get("fiscal") or {}).get("enabled", True)):
+            raise HTTPException(
+                status_code=403,
+                detail="Impresora Fiscal deshabilitada en este terminal (solo Tickets 80mm / Etiquetas RAW).",
+            )
+        if _is_valid_token(x_iot_admin_token):
+            return x_iot_admin_token or ""
+
+        cb_cfg = config.get("cashbox") or {}
+        expected_cb = str(cb_cfg.get("api_token") or "").strip()
+        expected_term = str((config.get("odoo") or {}).get("api_token") or "").strip()
+
+        if expected_cb:
+            if not x_ledcom_cashbox_token or not secrets.compare_digest(str(x_ledcom_cashbox_token).strip(), expected_cb):
+                raise HTTPException(
+                    status_code=401,
+                    detail="Token API de Caja no coincide con la impresora fiscal vinculada a este Spooler.",
+                )
+            if config.get("mode") == "production" and cb_cfg.get("rif_match") is False:
+                raise HTTPException(
+                    status_code=403,
+                    detail=cb_cfg.get("last_error") or "Bloqueo SENIAT: el RIF de la máquina fiscal no coincide con la empresa de la caja.",
+                )
+            return "cashbox"
+
+        # Si el terminal ya está emparejado a Odoo pero falta el Token de Caja: bloquear emisión fiscal remota/browser
+        if expected_term:
+            raise HTTPException(
+                status_code=401,
+                detail="Falta vincular el Token API de la Caja en la pestaña 'Caja' del Spooler IoT.",
+            )
+        return "local_unpaired"
 
     @app.post("/auth/login")
     def auth_login(body: LoginPayload) -> Dict[str, Any]:
@@ -148,20 +196,29 @@ def create_app(
     @app.get("/health")
     def health() -> Dict[str, Any]:
         odoo_cfg = config.get("odoo", {})
+        cb_cfg = config.get("cashbox", {})
         fiscal_cfg = config.get("fiscal", {})
         return {
             "status": "ok",
             "service": "ledcom-iot-spooler",
-            "version": "1.0.0",
+            "version": "1.1.0",
             "mode": config.get("mode", "testing"),
             "terminal_id": str(odoo_cfg.get("terminal_id") or ""),
             "terminal_name": odoo_cfg.get("terminal_name") or "",
             "token_fingerprint": _token_fingerprint(odoo_cfg.get("api_token")),
-            "cashbox_id": odoo_cfg.get("cashbox_id"),
-            "cashbox_name": odoo_cfg.get("cashbox_name") or "",
+            "companies": odoo_cfg.get("companies") or [],
+            "cashbox_id": cb_cfg.get("cashbox_id"),
+            "cashbox_name": cb_cfg.get("cashbox_name") or "",
+            "cashbox_company_name": cb_cfg.get("company_name") or "",
+            "cashbox_company_vat": cb_cfg.get("company_vat") or "",
+            "cashbox_linked": bool(cb_cfg.get("linked", False)),
+            "cashbox_rif_match": cb_cfg.get("rif_match"),
+            "cashbox_last_error": cb_cfg.get("last_error"),
+            "cashbox_token_fingerprint": _token_fingerprint(cb_cfg.get("api_token")),
             "odoo_connected": odoo_sync.connected,
             "last_sync_at": odoo_sync.last_sync_at,
             "last_sync_error": odoo_sync.last_error,
+            "fiscal_enabled": bool(fiscal_cfg.get("enabled", True)),
             "fiscal_vendor": fiscal_cfg.get("vendor"),
             "fiscal_model": fiscal_cfg.get("model"),
             "pending_test_count": len(testing_hub.list_pending()),
@@ -201,45 +258,70 @@ def create_app(
     def sync_odoo(_tok: str = Depends(require_admin)) -> Dict[str, Any]:
         return odoo_sync.sync_now()
 
+    @app.post("/cashbox/verify")
+    def verify_cashbox(_tok: str = Depends(require_admin)) -> Dict[str, Any]:
+        return odoo_sync.verify_cashbox()
+
     # ------------------------------------------------------------------
-    # Endpoints Fiscales (síncronos para Browser -> 127.0.0.1:8899)
+    # Endpoints Fiscales (estrictamente vinculados 1-a-1 al Token de Caja)
     # ------------------------------------------------------------------
     @app.post("/fiscal/invoice")
     def fiscal_invoice(
         req: FiscalInvoiceRequest,
-        _tok: str = Depends(require_matching_terminal_token),
+        _tok: str = Depends(require_matching_cashbox_token),
     ) -> Dict[str, Any]:
         return spooler.execute("fiscal_invoice", req.model_dump(), job_uuid=req.job_uuid, allow_idempotency=True)
 
     @app.post("/fiscal/credit-note")
     def fiscal_credit_note(
         req: FiscalCreditNoteRequest,
-        _tok: str = Depends(require_matching_terminal_token),
+        _tok: str = Depends(require_matching_cashbox_token),
     ) -> Dict[str, Any]:
         return spooler.execute("fiscal_credit_note", req.model_dump(), job_uuid=req.job_uuid, allow_idempotency=True)
 
     @app.post("/fiscal/x-report")
-    def fiscal_x_report(_tok: str = Depends(require_admin_or_odoo_token)) -> Dict[str, Any]:
+    def fiscal_x_report(_tok: str = Depends(require_matching_cashbox_token)) -> Dict[str, Any]:
         return spooler.execute("fiscal_x_report", {}, allow_idempotency=False)
 
     @app.post("/fiscal/z-report")
-    def fiscal_z_report(_tok: str = Depends(require_admin_or_odoo_token)) -> Dict[str, Any]:
+    def fiscal_z_report(_tok: str = Depends(require_matching_cashbox_token)) -> Dict[str, Any]:
         return spooler.execute("fiscal_z_report", {}, allow_idempotency=False)
 
     @app.get("/fiscal/status")
     def fiscal_status(_tok: str = Depends(require_admin_or_odoo_token)) -> Dict[str, Any]:
-        return spooler.execute("fiscal_status", {}, allow_idempotency=False)
+        res = spooler.execute("fiscal_status", {}, allow_idempotency=False)
+        data = res.get("data") or {}
+        prn_rif = str(data.get("fiscalized_rif") or "").strip()
+        prn_serial = str(res.get("fiscal_machine_serial") or data.get("fiscal_machine_serial") or "").strip()
+        if res.get("status") == "ok":
+            odoo_sync.update_cached_fiscal_identity(serial=prn_serial, rif=prn_rif)
+            cb_cfg = config.get("cashbox") or {}
+            comp_vat = str(cb_cfg.get("company_vat") or "").strip()
+            rif_match = None
+            if prn_rif and comp_vat:
+                rif_match = _norm_rif(prn_rif) == _norm_rif(comp_vat)
+                config.update({"cashbox": {"rif_match": rif_match}})
+            data["rif_check"] = {
+                "printer_serial": prn_serial,
+                "printer_rif": prn_rif,
+                "company_name": cb_cfg.get("company_name") or "",
+                "company_vat": comp_vat,
+                "cashbox_name": cb_cfg.get("cashbox_name") or "",
+                "rif_match": rif_match,
+            }
+            res["data"] = data
+        return res
 
     @app.post("/fiscal/cancel")
-    def fiscal_cancel(_tok: str = Depends(require_admin_or_odoo_token)) -> Dict[str, Any]:
+    def fiscal_cancel(_tok: str = Depends(require_matching_cashbox_token)) -> Dict[str, Any]:
         return spooler.execute("fiscal_cancel", {}, allow_idempotency=False)
 
     @app.post("/fiscal/drawer")
-    def fiscal_drawer(_tok: str = Depends(require_admin_or_odoo_token)) -> Dict[str, Any]:
+    def fiscal_drawer(_tok: str = Depends(require_matching_cashbox_token)) -> Dict[str, Any]:
         return spooler.execute("fiscal_drawer", {}, allow_idempotency=False)
 
     @app.post("/fiscal/memory-report")
-    def fiscal_memory_report(req: FiscalReportRequest, _tok: str = Depends(require_admin_or_odoo_token)) -> Dict[str, Any]:
+    def fiscal_memory_report(req: FiscalReportRequest, _tok: str = Depends(require_matching_cashbox_token)) -> Dict[str, Any]:
         return spooler.execute("fiscal_memory_report", req.model_dump(), job_uuid=req.job_uuid, allow_idempotency=False)
 
     # ------------------------------------------------------------------

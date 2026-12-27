@@ -2,12 +2,16 @@
 
 Servicio local de escritorio en Python (Windows Systray + Dashboard Web) diseñado para conectar **Odoo 18** (`ledcom_iot_spooler` + `ledcom_sales_cashbox`) con periféricos físicos en estaciones de caja:
 
-- **Impresoras Fiscales (SENIAT — Venezuela):** arquitectura multi-fabricante extensible por plugins, iniciando con **Rigazsa (NetSoft Technology)** mediante su librería nativa `rigazsaNetsoft-x64.dll` (Serial/USB COM y Wi-Fi/TCP).
+- **Arquitectura Multi-Empresa + Doble Token (Terminal Global vs. Caja Fiscal 1-a-1):**
+  - **Token Global del Terminal (`X-LEDCOM-IOT-TOKEN`):** conecta la PC con Odoo en línea y comparte sus impresoras de **Tickets 80 mm** y **Etiquetas RAW** entre múltiples empresas (`company_ids`).
+  - **Token API de Caja (`X-LEDCOM-CASHBOX-TOKEN`):** vincula la **Impresora Fiscal** de forma exclusiva **1-a-1 a una única Caja y Empresa**, con validación automática de **RIF fiscalizado SENIAT** (`PFSerial()` vs. RIF de la empresa en Odoo).
+  - **Modo PC sin Impresora Fiscal:** permite desactivar el puerto fiscal en estaciones de almacén/etiquetado manteniendo activos los tickets 80 mm y etiquetas multi-empresa.
+- **Impresoras Fiscales (SENIAT — Venezuela):** arquitectura multi-fabricante extensible por plugins, iniciando con **Rigazsa (NetSoft Technology)** mediante su librería nativa `rigazsaNetsoft-x64.dll` (Serial/USB COM y Wi-Fi/TCP), incluyendo cotejo previo **`PFsubtotal()`**, parseo estructurado de 35 campos de **Corte X/Z** y **Test de Conexión (Serial y RIF)**.
 - **Impresión Directa RAW sin PDF ni cuadro de diálogo:** tickets térmicos de **80 mm (ESC/POS)** y etiquetas (**TSPL / ZPL**) enviados directo al spooler nativo de Windows (`win32print`) o por TCP.
 - **Comunicación Híbrida con Odoo 18 (Odoo.sh o local):**
   - **Camino rápido local (`< 50 ms`):** el navegador de la PC de caja envía directo a `http://127.0.0.1:8899` verificando `terminal_id`.
   - **Cola remota HTTPS (fallback automático):** si el vendedor opera desde otra PC o tablet, el servicio en la PC de caja descarga y procesa el trabajo vía *polling* HTTPS saliente sin abrir puertos en el router.
-- **Modo Producción vs. Modo Testing Interactivo:** simulador en vivo con botones de respuesta rápida usando los códigos oficiales del Anexo 1 (*OK*, *Sin papel `[80]`*, *Tapa abierta `[81]`*, *Requiere Corte Z `[68]`*, *Memoria llena `[5B]`*, *Timeout `[TO]`*) para probar todo el flujo de Odoo sin gastar papel ni afectar la memoria fiscal.
+- **Modo Producción vs. Modo Testing Interactivo:** simulador en vivo con **Serial y RIF simulados** configurables y botones de respuesta rápida usando los códigos oficiales del Anexo 1 (*OK*, *Sin papel `[80]`*, *Tapa abierta `[81]`*, *Requiere Corte Z `[68]`*, *Memoria llena `[5B]`*, *Timeout `[TO]`*) para probar todo el flujo de Odoo sin gastar papel ni afectar la memoria fiscal.
 - **Seguridad Local por Clave (PIN):** sin clave solo es visible la pestaña de **Actividad** (solo lectura); el cambio de entorno, la configuración y los cortes X/Z requieren desbloqueo de administrador.
 
 ---

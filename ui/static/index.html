@@ -104,7 +104,8 @@
   <nav>
     <button id="nav-logs" class="active" onclick="openTab('tab-logs', this)">Actividad</button>
     <button class="admin-only" onclick="openTab('tab-testing', this)">Consola Testing <span id="pending-badge"></span></button>
-    <button class="admin-only" onclick="openTab('tab-odoo', this)">Odoo &amp; Caja</button>
+    <button class="admin-only" onclick="openTab('tab-odoo', this)">Odoo (Terminal)</button>
+    <button class="admin-only" onclick="openTab('tab-cashbox', this)">Caja (Fiscal)</button>
     <button class="admin-only" onclick="openTab('tab-fiscal', this)">Impresora Fiscal (Fabricantes)</button>
     <button class="admin-only" onclick="openTab('tab-backup', this)">Cortes X/Z &amp; Respaldo</button>
     <button class="admin-only" onclick="openTab('tab-raw', this)">Tickets 80mm &amp; Etiquetas RAW</button>
@@ -125,7 +126,9 @@
             Respuesta automática (OK)
           </label>
           <span style="color:var(--muted); font-size:12px;">Serial simulado:</span>
-          <input id="test-serial" style="width:160px;" value="Z1A0000001" onchange="saveTestingSettings()" />
+          <input id="test-serial" style="width:140px;" value="Z1A0000001" onchange="saveTestingSettings()" />
+          <span style="color:var(--muted); font-size:12px;">RIF simulado:</span>
+          <input id="test-rif" style="width:140px;" value="J-50260188-0" onchange="saveTestingSettings()" />
           <button class="btn btn-sec" onclick="simulateLocalTestInvoice()">Probar Factura Simulada</button>
         </div>
       </div>
@@ -133,11 +136,15 @@
       <div id="pending-container"></div>
     </section>
 
-    <!-- TAB 2: ODOO & CAJA -->
+    <!-- TAB 2A: ODOO (CONEXIÓN GLOBAL DEL TERMINAL — MULTI-EMPRESA) -->
     <section id="tab-odoo" class="tab admin-only">
       <div class="grid">
         <div class="card">
-          <h3>Conexión con Odoo 18</h3>
+          <h3>Conexión con Odoo 18 (Terminal Global)</h3>
+          <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">
+            El <strong>Token Global del Terminal</strong> conecta esta PC con Odoo en línea y habilita las impresoras
+            de <strong>Tickets 80mm</strong> y <strong>Etiquetas RAW</strong> para todas las empresas asignadas al terminal.
+          </p>
           <label style="display:flex; align-items:center; gap:8px;">
             <input type="checkbox" id="odoo-enabled" style="width:auto;" /> Activar sincronización automática con Odoo
           </label>
@@ -145,7 +152,7 @@
           <input id="odoo-url" />
           <label>Base de Datos (ej. odoo_ledcom_dev en local; opcional en Odoo.sh)</label>
           <input id="odoo-db" placeholder="odoo_ledcom_dev" />
-          <label>Token API del Terminal (copiar desde Odoo → Punto de Venta → Terminales IoT)</label>
+          <label>Token API Global del Terminal (Odoo → Punto de Venta → Configuración → Terminales IoT)</label>
           <input id="odoo-token" />
           <label>Intervalo de polling cola remota (segundos)</label>
           <input id="odoo-poll" type="number" step="0.5" min="0.5" value="2" />
@@ -155,7 +162,10 @@
           </div>
         </div>
         <div class="card">
-          <h3>Estado de Sincronización</h3>
+          <h3>Estado Global y Empresas Disponibles</h3>
+          <div id="odoo-companies-box" style="margin-bottom:10px; font-size:13px; color:var(--muted);">
+            Sin empresas sincronizadas aún.
+          </div>
           <pre id="odoo-status-box">Cargando...</pre>
         </div>
       </div>
@@ -173,6 +183,40 @@
         </div>
         <div class="row">
           <button class="btn btn-warn" onclick="changeAdminPin()">Actualizar Clave Local</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2B: CAJA (VINCULACIÓN 1 A 1 DE IMPRESORA FISCAL) -->
+    <section id="tab-cashbox" class="tab admin-only">
+      <div id="cashbox-no-fiscal-banner" class="card" style="display:none; border-color:#475569; background:#1e293b;">
+        <h3 style="margin-top:0;">Modo solo Tickets 80mm / Etiquetas (Multi-Empresa)</h3>
+        <p style="font-size:13px; color:var(--muted); margin:0;">
+          La opción <strong>Impresora Fiscal Habilitada</strong> está desactivada en este terminal.
+          No requiere vincular un Token de Caja; las impresoras de recibos 80mm y etiquetas están disponibles
+          para todas las empresas habilitadas en la pestaña <strong>Odoo (Terminal)</strong>.
+        </p>
+      </div>
+      <div id="cashbox-fiscal-panel" class="grid">
+        <div class="card">
+          <h3>Vinculación de Caja Fiscal (1 a 1)</h3>
+          <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">
+            La impresora fiscal pertenece exclusivamente a <strong>una única Caja y Empresa</strong>.
+            Copie el <strong>Token API de Caja</strong> desde <em>Odoo → Punto de Venta → Configuración → Cajas → Configuración de Impresión</em>.
+          </p>
+          <label>Token API de la Caja (Impresora Fiscal)</label>
+          <input id="cashbox-token" placeholder="Pegue aquí el Token API exclusivo de la Caja" />
+          <div class="row">
+            <button class="btn" onclick="saveAndVerifyCashbox()">Guardar y Verificar Caja</button>
+            <button class="btn btn-sec" onclick="clearCashboxToken()">Desvincular Caja</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Empresa y Caja Vinculada a la Impresora Fiscal</h3>
+          <div id="cashbox-summary-box" style="font-size:13px; line-height:1.6;">
+            Sin caja fiscal vinculada.
+          </div>
+          <pre id="cashbox-result-box" style="margin-top:10px;">Pulse "Guardar y Verificar Caja" para consultar en Odoo.</pre>
         </div>
       </div>
     </section>
@@ -195,11 +239,12 @@
         </div>
         <div class="row">
           <button class="btn" onclick="saveFiscalConfig()">Guardar Configuración Fiscal</button>
-          <button class="btn btn-sec" id="btn-fiscal-status" onclick="runLocalOp('/fiscal/status', 'GET')">Consultar Estatus / Serial</button>
+          <button class="btn btn-ok" id="btn-fiscal-status" onclick="runFiscalConnectionTest()">Test de Conexión (Serial y RIF)</button>
         </div>
       </div>
       <div class="card">
-        <h3>Resultado</h3>
+        <h3>Resultado del Test de Conexión</h3>
+        <div id="fiscal-rif-banner" style="margin-bottom:10px; font-size:13px;"></div>
         <pre id="fiscal-result-box">Sin operaciones recientes.</pre>
       </div>
     </section>
@@ -416,12 +461,17 @@
 
       document.getElementById("test-auto").checked = !!(currentConfig.testing && currentConfig.testing.auto_respond);
       document.getElementById("test-serial").value = (currentConfig.testing && currentConfig.testing.simulated_serial) || "Z1A0000001";
+      document.getElementById("test-rif").value = (currentConfig.testing && currentConfig.testing.simulated_rif) || "J-50260188-0";
 
       document.getElementById("odoo-enabled").checked = !!(currentConfig.odoo && currentConfig.odoo.enabled);
       document.getElementById("odoo-url").value = (currentConfig.odoo && currentConfig.odoo.url) || "";
       document.getElementById("odoo-db").value = (currentConfig.odoo && currentConfig.odoo.database) || "";
       document.getElementById("odoo-token").value = (currentConfig.odoo && currentConfig.odoo.api_token) || "";
       document.getElementById("odoo-poll").value = (currentConfig.odoo && currentConfig.odoo.poll_interval_sec) || 2;
+
+      const cbCfg = currentConfig.cashbox || {};
+      document.getElementById("cashbox-token").value = cbCfg.api_token || "";
+      renderCashboxSummary(cbCfg);
 
       const fiscalEnabled = currentConfig.fiscal.enabled !== false;
       document.getElementById("fiscal-enabled").checked = fiscalEnabled;
@@ -493,10 +543,104 @@
       await api("/config", "POST", {
         testing: {
           auto_respond: document.getElementById("test-auto").checked,
-          simulated_serial: document.getElementById("test-serial").value,
+          simulated_serial: document.getElementById("test-serial").value.trim(),
+          simulated_rif: document.getElementById("test-rif").value.trim(),
         }
       });
       toast("Configuración de Testing guardada");
+    }
+
+    function renderCashboxSummary(cb) {
+      const box = document.getElementById("cashbox-summary-box");
+      if (!box) return;
+      if (!cb || (!cb.cashbox_name && !cb.last_error)) {
+        box.innerHTML = `<span style="color:var(--muted);">Sin caja fiscal vinculada. Pegue el Token API de la Caja y pulse <strong>Guardar y Verificar Caja</strong>.</span>`;
+        return;
+      }
+      const badge = cb.linked
+        ? `<span class="pill pill-prod">VINCULADA</span>`
+        : `<span class="pill pill-off">NO VINCULADA</span>`;
+      const rifHtml = cb.rif_match === true
+        ? `<span style="color:#86efac;font-weight:700;">✅ RIF coincide</span>`
+        : (cb.rif_match === false
+          ? `<span style="color:#fca5a5;font-weight:700;">❌ RIF NO coincide</span>`
+          : `<span style="color:var(--muted);">Pendiente de lectura</span>`);
+      const errHtml = cb.last_error
+        ? `<div style="margin-top:6px;color:#fca5a5;"><strong>Alerta:</strong> ${cb.last_error}</div>`
+        : "";
+      box.innerHTML = `
+        <div style="margin-bottom:6px;">${badge}</div>
+        <div><strong>Empresa:</strong> ${cb.company_name || "-"} (${cb.company_vat || "Sin RIF"})</div>
+        <div><strong>Caja:</strong> ${cb.cashbox_name || "-"} (ID: ${cb.cashbox_id || "-"})</div>
+        <div><strong>Validación RIF:</strong> ${rifHtml}</div>
+        ${errHtml}
+      `;
+    }
+
+    async function saveAndVerifyCashbox() {
+      const token = document.getElementById("cashbox-token").value.trim();
+      await api("/config", "POST", { cashbox: { api_token: token } });
+      const res = await api("/cashbox/verify", "POST");
+      document.getElementById("cashbox-result-box").textContent = JSON.stringify(res, null, 2);
+      renderCashboxSummary({
+        cashbox_id: res.cashbox_id,
+        cashbox_name: res.cashbox_name,
+        company_name: res.company_name,
+        company_vat: res.company_vat,
+        linked: !!res.cashbox_linked,
+        rif_match: res.rif_match,
+        last_error: res.cashbox_error || (res.status !== "ok" ? res.message : null),
+      });
+      toast(res.status === "ok" ? `Caja vinculada: ${res.cashbox_name} (${res.company_name})` : (res.message || "Error vinculando caja"));
+      pollState();
+    }
+
+    async function clearCashboxToken() {
+      document.getElementById("cashbox-token").value = "";
+      await api("/config", "POST", {
+        cashbox: {
+          api_token: "",
+          cashbox_id: null,
+          cashbox_name: "",
+          company_id: null,
+          company_name: "",
+          company_vat: "",
+          linked: false,
+          rif_match: null,
+          last_error: null,
+        }
+      });
+      renderCashboxSummary({});
+      document.getElementById("cashbox-result-box").textContent = "Caja fiscal desvinculada.";
+      toast("Caja fiscal desvinculada");
+      pollState();
+    }
+
+    async function runFiscalConnectionTest() {
+      const res = await api("/fiscal/status", "GET");
+      document.getElementById("fiscal-result-box").textContent = JSON.stringify(res, null, 2);
+      const banner = document.getElementById("fiscal-rif-banner");
+      if (res.status === "ok") {
+        const rc = (res.data && res.data.rif_check) || {};
+        const serial = rc.printer_serial || res.fiscal_machine_serial || "-";
+        const rif = rc.printer_rif || (res.data && res.data.fiscalized_rif) || "-";
+        let matchHtml = `<span style="color:var(--muted);">Sin caja vinculada para comparar RIF</span>`;
+        if (rc.rif_match === true) {
+          matchHtml = `<span style="color:#86efac;font-weight:700;">✅ RIF coincide con ${rc.company_name} (${rc.company_vat})</span>`;
+        } else if (rc.rif_match === false) {
+          matchHtml = `<span style="color:#fca5a5;font-weight:700;">❌ RIF NO COINCIDE con ${rc.company_name} (${rc.company_vat})</span>`;
+        }
+        banner.innerHTML = `
+          <div style="padding:10px;border-radius:8px;border:1px solid #334155;background:#0f172a;">
+            <div><strong>Conexión OK (${res.mode.toUpperCase()})</strong> — Serial: <strong>${serial}</strong> | RIF Impresora: <strong>${rif}</strong></div>
+            <div style="margin-top:4px;">${matchHtml}</div>
+          </div>
+        `;
+        toast(`Conexión OK — Serial: ${serial} | RIF: ${rif}`);
+      } else {
+        banner.innerHTML = `<div style="padding:10px;border-radius:8px;border:1px solid #7f1d1d;background:#450a0a;color:#fecaca;"><strong>Error de conexión:</strong> ${res.error_message || "Sin respuesta"}</div>`;
+        toast(`Error: ${res.error_message}`);
+      }
     }
 
     async function saveOdooConfig() {
@@ -524,8 +668,12 @@
       const enabled = document.getElementById("fiscal-enabled").checked;
       const body = document.getElementById("fiscal-config-body");
       const btn = document.getElementById("btn-fiscal-status");
+      const noFiscal = document.getElementById("cashbox-no-fiscal-banner");
+      const fiscalPanel = document.getElementById("cashbox-fiscal-panel");
       if (body) body.style.opacity = enabled ? "1" : "0.45";
       if (btn) btn.disabled = !enabled;
+      if (noFiscal) noFiscal.style.display = enabled ? "none" : "block";
+      if (fiscalPanel) fiscalPanel.style.display = enabled ? "grid" : "none";
     }
 
     async function saveFiscalConfig() {
@@ -606,16 +754,12 @@
     }
 
     function simulateLocalTestInvoice() {
-      fetch("/fiscal/invoice", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          odoo_move_name: "FACT/TEST/0001",
-          customer: { name: "CLIENTE DE PRUEBA C.A.", vat: "J502601880" },
-          lines: [{ description: "DISCO SSD 512GB NVME", quantity: 1, price_unit: 45000.00, tax_rate: 16.0 }],
-          payments: [{ label: "PAGO MOVIL", amount: 52200.00 }],
-        }),
-      }).then(r => r.json()).then(res => toast(`Prueba finalizada: ${res.status}`));
+      api("/fiscal/invoice", "POST", {
+        odoo_move_name: "FACT/TEST/0001",
+        customer: { name: "CLIENTE DE PRUEBA C.A.", vat: "J502601880" },
+        lines: [{ description: "DISCO SSD 512GB NVME", quantity: 1, price_unit: 45000.00, tax_rate: 16.0 }],
+        payments: [{ label: "PAGO MOVIL", amount: 52200.00 }],
+      }).then(res => toast(`Prueba finalizada: ${res.status}`));
     }
 
     async function resolveTest(jobUuid, outcome, errorCode = null, errorMessage = null) {
@@ -651,9 +795,19 @@
         bm.className = "pill " + (h.mode === "production" ? "pill-prod" : "pill-test");
 
         const bo = document.getElementById("badge-odoo");
-        bo.textContent = h.odoo_connected ? `Odoo Online (${h.cashbox_name || h.terminal_name})` : "Odoo Offline";
+        const boxTag = h.cashbox_linked && h.cashbox_name ? ` | Caja: ${h.cashbox_name}` : "";
+        bo.textContent = h.odoo_connected ? `Odoo Online (${h.terminal_name || "Terminal"}${boxTag})` : "Odoo Offline";
         bo.className = "pill " + (h.odoo_connected ? "pill-prod" : "pill-off");
         document.getElementById("odoo-status-box").textContent = JSON.stringify(h, null, 2);
+
+        const compBox = document.getElementById("odoo-companies-box");
+        if (compBox) {
+          const comps = h.companies || [];
+          compBox.innerHTML = comps.length
+            ? `<strong>Empresas Habilitadas (RAW / Multi-Empresa):</strong> ` +
+              comps.map(c => `<span class="pill pill-prod" style="margin-right:4px;">${c.name}</span>`).join("")
+            : `<span style="color:var(--muted);">Sin empresas sincronizadas aún.</span>`;
+        }
 
         if (!isUnlocked) {
           loadActivity();

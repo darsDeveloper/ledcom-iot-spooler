@@ -29,30 +29,34 @@ Este manual explica cómo instalar, configurar y operar **LEDCOM IoT Spooler** e
    - Los botones de cambio de entorno y toda la configuración permanecen ocultos.
 3. **Acceso de Administrador / Soporte:**
    - Haz clic en **🔒 Desbloquear Admin** (esquina superior derecha) e ingresa la clave local (clave inicial de fábrica: **`1234`**).
-   - **Recomendado:** al desbloquear por primera vez, ve a la pestaña **Odoo & Caja** → sección **Seguridad Local** y cambia la clave `1234` por una clave propia.
+   - **Recomendado:** al desbloquear por primera vez, ve a la pestaña **Odoo (Terminal)** → sección **Seguridad Local** y cambia la clave `1234` por una clave propia.
    - Al terminar de configurar, haz clic en **🔓 Bloquear** (o cierra la pestaña del navegador).
 
 ---
 
-## 3. Emparejamiento con Odoo 18
+## 3. Emparejamiento con Odoo 18 (Multi-Empresa + Caja Fiscal 1 a 1)
 
-### Paso A: En Odoo 18
+### Paso A: Configurar el Terminal IoT en Odoo 18 (Global)
 1. Ve a **Punto de Venta → Configuración → Terminales IoT → Nuevo**.
-2. Asigna un nombre (ej. `Caja Bazar 1`) y un código (ej. `IOT-BAZAR-01`).
-3. Guarda el registro y copia el **Token API** usando el botón de copiar.
-4. Ve a **Punto de Venta → Configuración → Cajas**, abre la caja correspondiente:
-   - En **Método de Facturación / Impresión**, selecciona **`Impresora Fiscal (IoT Spooler)`**.
-   - En la pestaña **Configuración de Impresión**, asigna el **Terminal IoT** recién creado y guarda.
+2. Asigna un nombre (ej. `PC Caja 1 - Gran Bazar`), código (ej. `IOT-BAZAR-01`) y selecciona las **Empresas Disponibles** (`company_ids`) que podrán compartir sus impresoras de tickets 80 mm y etiquetas RAW.
+3. Guarda el registro y copia el **Token API del Terminal (Global)**.
 
-### Paso B: En el Dashboard del IoT (`http://127.0.0.1:8899`)
-1. Desbloquea el panel con la clave local y entra a la pestaña **Odoo & Caja**.
+### Paso B: Conectar el Spooler con Odoo (Pestaña `Odoo (Terminal)`)
+1. Desbloquea el panel (`http://127.0.0.1:8899`) y entra a la pestaña **Odoo (Terminal)**.
 2. Completa los campos:
    - Marca **Activar sincronización automática con Odoo**.
-   - **URL de Odoo:** `https://www.ledcomtienda.com` (en producción) o `http://localhost:18069` (en pruebas locales).
+   - **URL de Odoo:** `https://www.ledcomtienda.com` (producción) o `http://localhost:18069` (pruebas locales).
    - **Base de Datos:** déjalo vacío en Odoo.sh; en servidores locales multi-BD escribe el nombre (ej. `odoo_ledcom_dev`).
-   - **Token API del Terminal:** pega el token copiado de Odoo.
-3. Haz clic en **Guardar Conexión** y luego en **Sincronizar Ahora**.
-4. Verifica que el indicador superior cambie a **`Odoo Online (<Nombre de la Caja>)`**.
+   - **Token API Global del Terminal:** pega el token copiado del Terminal IoT.
+3. Pulsa **Guardar Conexión** y **Sincronizar Ahora**.
+4. Verifica que aparezca **`Odoo Online`** y la lista de **Empresas Habilitadas**. *(Si esta PC solo imprime tickets 80 mm o etiquetas y NO tiene impresora fiscal, la configuración termina aquí).*
+
+### Paso C: Vincular la Impresora Fiscal a una Única Caja (Pestaña `Caja (Fiscal)`)
+1. En Odoo, ve a **Punto de Venta → Configuración → Cajas**, abre la caja que usará la impresora fiscal:
+   - En **Método de Facturación / Impresión**, selecciona **`Impresora Fiscal (IoT Spooler)`**.
+   - En la pestaña **Configuración de Impresión**, selecciona el **Terminal IoT** (Odoo garantiza que solo una caja en todo el sistema pueda vincular su impresora fiscal) y copia el **Token API de Caja**.
+2. En el Spooler, abre la pestaña **Caja (Fiscal)**, pega el **Token API de la Caja** y haz clic en **Guardar y Verificar Caja**.
+3. Verifica que muestre el estado **`VINCULADA`**, el nombre de la **Empresa**, la **Caja** y **`✅ RIF coincide`**.
 
 ---
 
@@ -65,7 +69,8 @@ Este manual explica cómo instalar, configurar y operar **LEDCOM IoT Spooler** e
    - **Serial / USB Virtual COM:** indica el número de puerto COM asignado por Windows (ej. `3` para `COM3`).
    - **Wi-Fi / TCP-IP:** indica la IP y puerto TCP de la impresora.
 4. Selecciona el tipo de rollo/fuente (`80 mm — Fuente Pequeña` recomendado) y pulsa **Guardar Configuración Fiscal**.
-5. Pulsa **Consultar Estatus / Serial** para validar comunicación con el equipo.
+5. Pulsa **Test de Conexión (Serial y RIF)** para validar la comunicación con el equipo: mostrará el **Serial**, el **RIF fiscalizado** de la máquina y si coincide con el RIF de la empresa vinculada en la pestaña **Caja (Fiscal)**.
+   - *(Si esta PC no tiene impresora fiscal, desmarca **"Impresora Fiscal Habilitada en este Terminal"** y guarda).*
 
 ### Tickets 80 mm (USB Windows) y Etiquetas RAW
 1. Abre la pestaña **Tickets 80mm & Etiquetas RAW**.
@@ -77,7 +82,7 @@ Este manual explica cómo instalar, configurar y operar **LEDCOM IoT Spooler** e
 ## 5. Uso del Modo Testing (Pruebas sin gastar papel)
 
 1. Con el panel desbloqueado, pulsa **Modo Testing** en la barra superior.
-2. Abre la pestaña **Consola Testing**.
+2. Abre la pestaña **Consola Testing**. Puedes definir el **Serial simulado** y el **RIF simulado** (ej. `J-50260188-0`) para probar tanto coincidencias como alertas por RIF distinto.
 3. Desde Odoo, procesa una venta, nota de crédito o corte X/Z en la caja vinculada.
 4. La petición aparecerá en vivo en la Consola Testing con el detalle del documento y los botones de respuesta simulada:
    - **✅ Impresión OK:** devuelve un correlativo fiscal y serial simulado a Odoo.
@@ -100,7 +105,9 @@ En la pestaña **Cortes X/Z & Respaldo** (requiere desbloqueo de administrador) 
 
 | Síntoma | Causa Probable | Solución |
 | :--- | :--- | :--- |
-| Indicador en **Odoo Offline** (`401`) | Token API incorrecto o regenerado | Copia nuevamente el Token desde Odoo → Terminales IoT y pégalo en **Odoo & Caja**. |
+| Indicador en **Odoo Offline** (`401`) | Token Global del Terminal incorrecto | Copia el Token desde Odoo → Terminales IoT y pégalo en **Odoo (Terminal)**. |
+| Error `401` al facturar (Caja) | Token de Caja vacío o de otra caja | Copia el **Token API de Caja** desde Odoo → Cajas → Configuración de Impresión y pégalo en **Caja (Fiscal)**. |
+| Bloqueo `403` por RIF SENIAT | El RIF de la impresora no coincide con la empresa de la caja | Verifica que pegaste el Token de la caja correcta para esa máquina fiscal y pulsa **Test de Conexión (Serial y RIF)**. |
 | Indicador en **Odoo Offline** (`404`) | Servidor local multi-BD sin nombre de BD | Escribe el nombre de la BD en el campo **Base de Datos** y pulsa **Sincronizar Ahora**. |
 | Error `[80] Máquina sin papel` | Rollo agotado o mal colocado | Cambia el rollo térmico y pulsa **Imprimir Fiscal (IoT)** o **Reintentar** en Odoo (no duplica la factura). |
 | Error `[68] Es necesario un Reporte Z` | Pasaron más de 24 horas desde el último Z | Desbloquea el panel, ejecuta **Emitir Corte Z** en **Cortes X/Z & Respaldo** y reintenta la factura. |
