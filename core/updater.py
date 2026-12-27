@@ -251,7 +251,9 @@ def launch_windows_self_update(new_exe_path: Path) -> Dict[str, Any]:
     )
     ps1_path.write_text(ps1_content, encoding="utf-8")
 
-    creation_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    # En Win32 CreateProcessW, DETACHED_PROCESS y CREATE_NO_WINDOW son mutuamente excluyentes (WinError 87).
+    # Usar CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP desacopla el proceso sin ventana limpiamente.
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     subprocess.Popen(
         [
             "powershell.exe",
@@ -264,6 +266,9 @@ def launch_windows_self_update(new_exe_path: Path) -> Dict[str, Any]:
             str(ps1_path),
         ],
         creationflags=creation_flags,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         close_fds=True,
     )
     return {
