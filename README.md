@@ -59,9 +59,19 @@ ledcom-iot-spooler/
 ## Inicio Rápido
 
 ### Opción 1: Ejecutable Windows (Recomendado para estaciones de caja)
-1. Compila el ejecutable ejecutando `build_exe.bat` (genera `dist\LEDCOM-IoT-Spooler.exe`).
+1. Descarga siempre la última versión compilada y probada desde el enlace permanente de GitHub Releases:
+   - **[Descargar LEDCOM-IoT-Spooler.exe (Último Release)](https://github.com/darsDeveloper/ledcom-iot-spooler/releases/latest/download/LEDCOM-IoT-Spooler.exe)**
 2. Copia `LEDCOM-IoT-Spooler.exe` a una carpeta fija en la PC de caja (ej. `C:\LEDCOM-IoT\`) y ejecútalo.
-3. Abre `http://127.0.0.1:8899`, pulsa **🔒 Desbloquear Admin** (clave inicial: `1234`) y configura tu conexión con Odoo.
+3. Abre `http://127.0.0.1:8899`, pulsa **🔒 Desbloquear Admin** (clave inicial: `1234`) y configura **Odoo (Terminal)** y **Caja (Fiscal)**.
+4. Para futuras versiones, solo abre la pestaña **Actualizaciones** en el Dashboard y pulsa **Descargar e Instalar Actualización** (verifica SHA-256 y reinicia automáticamente conservando tu configuración).
+
+### Publicar un Nuevo Release Automático (Rama `dist`)
+Cada push a la rama `dist` ejecuta `pytest`, compila `LEDCOM-IoT-Spooler.exe` en Windows x64 y publica automáticamente el GitHub Release:
+```bash
+git checkout dist
+git merge main
+git push origin dist
+```
 
 ### Opción 2: Desarrollo con Python 3.10+ (Windows)
 ```bat

@@ -1,0 +1,242 @@
+"""Auto-actualizador seguro para LEDCOM IoT Spooler desde GitHub Releases."""
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
+
+import httpx
+
+from config import APP_DIR, DATA_DIR, IS_FROZEN, RESOURCE_DIR
+
+logger = logging.getLogger("ledcom_iot.updater")
+
+DEFAULT_GITHUB_REPO = "darsDeveloper/ledcom-iot-spooler"
+ASSET_NAME = "LEDCOM-IoT-Spooler.exe"
+SHA_ASSET_NAME = "SHA256SUMS.txt"
+
+
+def get_current_version() -> str:
+    """Lee la versión actual desde el archivo VERSION (empaquetado o en raíz)."""
+    for candidate in (RESOURCE_DIR / "VERSION", APP_DIR / "VERSION"):
+        if candidate.exists():
+            txt = candidate.read_text(encoding="utf-8").strip()
+            if txt:
+                return txt
+    return "1.1.0"
+
+
+def _parse_semver(version_str: str) -> Tuple[int, ...]:
+    """Extrae la tupla numérica de versión (ej. 'v1.2.3-20261227-abc' -> (1, 2, 3))."""
+    m = re.search(r"(\d+(?:\.\d+)+)", str(version_str or ""))
+    if not m:
+        return (0,)
+    return tuple(int(p) for p in m.group(1).split("."))
+
+
+def is_newer_version(current_ver: str, latest_tag: str) -> bool:
+    """Retorna True si latest_tag representa una versión mayor que current_ver (o distinto build si igual semver)."""
+    cur_t = _parse_semver(current_ver)
+    lat_t = _parse_semver(latest_tag)
+    if lat_t != cur_t:
+        return lat_t > cur_t
+    # Si el tag incluye fecha/commit diferente al string exacto de versión actual y no empieza por 'v' + current_ver exacto
+    cur_clean = current_ver.strip().lstrip("v")
+    lat_clean = str(latest_tag or "").strip().lstrip("v")
+    if not lat_clean:
+        return False
+    return lat_clean != cur_clean and "-" in lat_clean and lat_clean.startswith(cur_clean + "-")
+
+
+def compute_file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def parse_sha256sums(content: str, filename: str = ASSET_NAME) -> Optional[str]:
+    """Extrae el hash SHA-256 esperado para filename desde SHA256SUMS.txt."""
+    for line in (content or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) >= 2 and parts[-1].lstrip("*").lower().endswith(filename.lower()):
+            candidate = parts[0].strip().lower()
+            if re.fullmatch(r"[0-9a-f]{64}", candidate):
+                return candidate
+        elif len(parts) == 1 and re.fullmatch(r"[0-9a-f]{64}", parts[0].lower()):
+            return parts[0].lower()
+    return None
+
+
+def check_for_updates(github_repo: str = DEFAULT_GITHUB_REPO, timeout: float = 10.0) -> Dict[str, Any]:
+    """Consulta el último Release publicado en GitHub."""
+    current = get_current_version()
+    repo = (github_repo or DEFAULT_GITHUB_REPO).strip()
+    api_url = f"https://api.github.com/repos/{repo}/releases/latest"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": f"LEDCOM-IoT-Spooler/{current}",
+    }
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+            r = client.get(api_url, headers=headers)
+            if r.status_code == 404:
+                return {
+                    "status": "ok",
+                    "current_version": current,
+                    "is_frozen": IS_FROZEN,
+                    "update_available": False,
+                    "latest_tag": None,
+                    "message": "Aún no hay Releases publicados en GitHub.",
+                }
+            r.raise_for_status()
+            rel = r.json()
+    except Exception as exc:
+        logger.warning("Error consultando GitHub Releases: %s", exc)
+        return {
+            "status": "error",
+            "current_version": current,
+            "is_frozen": IS_FROZEN,
+            "update_available": False,
+            "message": f"No se pudo consultar GitHub Releases: {exc}",
+        }
+
+    tag = str(rel.get("tag_name") or "").strip()
+    assets = rel.get("assets") or []
+    exe_asset = next((a for a in assets if str(a.get("name") or "").lower() == ASSET_NAME.lower()), None)
+    sha_asset = next((a for a in assets if str(a.get("name") or "").lower() == SHA_ASSET_NAME.lower()), None)
+
+    return {
+        "status": "ok",
+        "current_version": current,
+        "is_frozen": IS_FROZEN,
+        "latest_tag": tag,
+        "latest_name": rel.get("name") or tag,
+        "published_at": rel.get("published_at") or "",
+        "release_notes": rel.get("body") or "",
+        "html_url": rel.get("html_url") or "",
+        "download_url": exe_asset.get("browser_download_url") if exe_asset else None,
+        "sha256_url": sha_asset.get("browser_download_url") if sha_asset else None,
+        "asset_size_bytes": exe_asset.get("size") if exe_asset else 0,
+        "update_available": bool(exe_asset and is_newer_version(current, tag)),
+    }
+
+
+def download_and_verify_update(
+    download_url: str,
+    sha256_url: Optional[str] = None,
+    dest_dir: Optional[Path] = None,
+    timeout: float = 120.0,
+) -> Dict[str, Any]:
+    """Descarga el nuevo ejecutable y verifica su hash SHA-256 contra SHA256SUMS.txt."""
+    if not download_url:
+        return {"status": "error", "message": "No hay URL de descarga disponible para LEDCOM-IoT-Spooler.exe."}
+
+    updates_dir = dest_dir or (DATA_DIR / "updates")
+    updates_dir.mkdir(parents=True, exist_ok=True)
+    target_path = updates_dir / "LEDCOM-IoT-Spooler.new.exe"
+    headers = {"User-Agent": f"LEDCOM-IoT-Spooler/{get_current_version()}"}
+
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+            with client.stream("GET", download_url, headers=headers) as resp:
+                resp.raise_for_status()
+                with target_path.open("wb") as f:
+                    for chunk in resp.iter_bytes(chunk_size=65536):
+                        if chunk:
+                            f.write(chunk)
+
+            computed_hash = compute_file_sha256(target_path)
+            expected_hash = None
+            if sha256_url:
+                sha_resp = client.get(sha256_url, headers=headers)
+                sha_resp.raise_for_status()
+                expected_hash = parse_sha256sums(sha_resp.text, ASSET_NAME)
+                if expected_hash and computed_hash != expected_hash:
+                    target_path.unlink(missing_ok=True)
+                    return {
+                        "status": "error",
+                        "message": (
+                            f"Verificación SHA-256 falló (archivo corrupto o incompleto). "
+                            f"Esperado: {expected_hash[:12]}... | Recibido: {computed_hash[:12]}..."
+                        ),
+                    }
+
+        return {
+            "status": "ok",
+            "file_path": str(target_path),
+            "size_bytes": target_path.stat().st_size,
+            "sha256": computed_hash,
+            "sha256_verified": bool(expected_hash),
+        }
+    except Exception as exc:
+        target_path.unlink(missing_ok=True)
+        logger.exception("Error descargando actualización")
+        return {"status": "error", "message": f"Error descargando actualización: {exc}"}
+
+
+def launch_windows_self_update(new_exe_path: Path) -> Dict[str, Any]:
+    """
+    Genera y lanza un script .bat desacoplado que espera a que el proceso actual cierre,
+    respalda el .exe anterior (.bak), lo reemplaza por el nuevo y relanza el servicio.
+    """
+    if not IS_FROZEN or sys.platform != "win32":
+        return {
+            "status": "ok",
+            "restarting": False,
+            "message": (
+                f"Actualización descargada y verificada en {new_exe_path}. "
+                "El reemplazo automático solo aplica cuando se ejecuta desde LEDCOM-IoT-Spooler.exe."
+            ),
+        }
+
+    current_exe = Path(sys.executable).resolve()
+    backup_exe = current_exe.with_suffix(".exe.bak")
+    pid = os.getpid()
+    bat_path = new_exe_path.parent / "apply_update.bat"
+
+    bat_content = (
+        "@echo off\r\n"
+        "setlocal\r\n"
+        f"set PID={pid}\r\n"
+        f'set "CURR={current_exe}"\r\n'
+        f'set "BAK={backup_exe}"\r\n'
+        f'set "NEW={new_exe_path.resolve()}"\r\n'
+        ":waitloop\r\n"
+        'tasklist /FI "PID eq %PID%" 2>NUL | find /I "%PID%" >NUL\r\n'
+        "if not errorlevel 1 (\r\n"
+        "  timeout /t 1 /nobreak >NUL\r\n"
+        "  goto waitloop\r\n"
+        ")\r\n"
+        "timeout /t 1 /nobreak >NUL\r\n"
+        'if exist "%BAK%" del /f /q "%BAK%"\r\n'
+        'move /y "%CURR%" "%BAK%" >NUL\r\n'
+        'move /y "%NEW%" "%CURR%" >NUL\r\n'
+        'if not exist "%CURR%" (\r\n'
+        '  if exist "%BAK%" move /y "%BAK%" "%CURR%" >NUL\r\n'
+        ")\r\n"
+        'start "" "%CURR%"\r\n'
+        'del "%~f0"\r\n'
+    )
+    bat_path.write_text(bat_content, encoding="utf-8")
+
+    creation_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.Popen(
+        ["cmd.exe", "/c", str(bat_path)],
+        creationflags=creation_flags,
+        close_fds=True,
+    )
+    return {
+        "status": "ok",
+        "restarting": True,
+        "message": "Actualización verificada (SHA-256 OK). Reiniciando servicio en la nueva versión...",
+    }

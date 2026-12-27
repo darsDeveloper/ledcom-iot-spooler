@@ -109,6 +109,7 @@
     <button class="admin-only" onclick="openTab('tab-fiscal', this)">Impresora Fiscal (Fabricantes)</button>
     <button class="admin-only" onclick="openTab('tab-backup', this)">Cortes X/Z &amp; Respaldo</button>
     <button class="admin-only" onclick="openTab('tab-raw', this)">Tickets 80mm &amp; Etiquetas RAW</button>
+    <button class="admin-only" onclick="openTab('tab-updates', this); checkUpdates();">Actualizaciones</button>
   </nav>
 
   <main>
@@ -324,6 +325,34 @@
       <div class="card">
         <h3>Resultado RAW</h3>
         <pre id="raw-result-box">Sin operaciones recientes.</pre>
+      </div>
+    </section>
+
+    <!-- TAB 5B: ACTUALIZACIONES AUTOMATICAS -->
+    <section id="tab-updates" class="tab admin-only">
+      <div class="grid">
+        <div class="card">
+          <h3>Actualizaciones de LEDCOM IoT Spooler</h3>
+          <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">
+            Consulta los Releases oficiales en GitHub (rama <code>dist</code>), verifica la integridad mediante
+            <strong>SHA-256</strong> y actualiza el ejecutable conservando intactos <code>data/config.json</code>,
+            los tokens de Odoo/Caja, la clave local y las impresoras.
+          </p>
+          <div id="update-summary-box" style="font-size:13px; line-height:1.7; margin-bottom:10px;">
+            Pulse <strong>Buscar Actualizaciones</strong> para verificar la última versión publicada.
+          </div>
+          <div class="row">
+            <button class="btn" id="btn-check-updates" onclick="checkUpdates()">Buscar Actualizaciones</button>
+            <button class="btn btn-ok" id="btn-apply-update" style="display:none;" onclick="applyUpdate()">
+              Descargar e Instalar Actualización
+            </button>
+          </div>
+          <div id="update-progress-box" style="margin-top:10px; font-size:13px; color:#93c5fd;"></div>
+        </div>
+        <div class="card">
+          <h3>Notas de la Versión (GitHub Release)</h3>
+          <pre id="update-notes-box">Sin consulta reciente.</pre>
+        </div>
       </div>
     </section>
 
@@ -843,6 +872,96 @@
       } catch (e) {
         // silent retry
       }
+    }
+
+    async function checkUpdates() {
+      const sumBox = document.getElementById("update-summary-box");
+      const notesBox = document.getElementById("update-notes-box");
+      const btnApply = document.getElementById("btn-apply-update");
+      const progBox = document.getElementById("update-progress-box");
+      if (!sumBox) return;
+      sumBox.innerHTML = `<span style="color:var(--muted);">Consultando GitHub Releases...</span>`;
+      progBox.textContent = "";
+      btnApply.style.display = "none";
+
+      const res = await api("/updates/check", "GET");
+      if (res.status !== "ok") {
+        sumBox.innerHTML = `<span style="color:#fca5a5;"><strong>Error:</strong> ${res.message || "No se pudo consultar."}</span>`;
+        notesBox.textContent = JSON.stringify(res, null, 2);
+        return;
+      }
+
+      const sizeMb = res.asset_size_bytes ? ` (${(res.asset_size_bytes / (1024 * 1024)).toFixed(2)} MB)` : "";
+      const statusBadge = res.update_available
+        ? `<span class="pill pill-test">ACTUALIZACIÓN DISPONIBLE</span>`
+        : `<span class="pill pill-prod">AL DÍA</span>`;
+      const modeNote = !res.is_frozen
+        ? `<div style="margin-top:6px;color:#fde68a;font-size:12px;">Nota: Ejecutando desde Python (desarrollo). El reemplazo automático de .exe aplica al ejecutable compilado.</div>`
+        : "";
+
+      sumBox.innerHTML = `
+        <div style="margin-bottom:6px;">${statusBadge}</div>
+        <div><strong>Versión instalada:</strong> ${res.current_version || "-"}</div>
+        <div><strong>Último Release en GitHub:</strong> ${res.latest_tag || "Sin releases aún"}${sizeMb}</div>
+        <div><strong>Publicado:</strong> ${res.published_at ? res.published_at.replace("T", " ").replace("Z", " UTC") : "-"}</div>
+        ${modeNote}
+      `;
+      notesBox.textContent = res.release_notes || res.message || "Sin notas de versión.";
+
+      if (res.download_url) {
+        btnApply.style.display = "inline-block";
+        btnApply.textContent = res.update_available
+          ? `Descargar e Instalar (${res.latest_tag})`
+          : `Reinstalar Última Versión (${res.latest_tag})`;
+      }
+    }
+
+    async function applyUpdate() {
+      if (!confirm("¿Descargar, verificar SHA-256 e instalar la última versión? El servicio se reiniciará automáticamente unos segundos.")) {
+        return;
+      }
+      const btnApply = document.getElementById("btn-apply-update");
+      const progBox = document.getElementById("update-progress-box");
+      btnApply.disabled = true;
+      progBox.innerHTML = "⏳ Descargando ejecutable y verificando firma SHA-256...";
+
+      try {
+        const res = await api("/updates/apply", "POST");
+        if (res.status === "ok" && res.restarting) {
+          progBox.innerHTML = "✅ Actualización verificada (SHA-256 OK). Reiniciando servicio... esperando reconexión automática.";
+          toast("Reiniciando servicio en nueva versión...");
+          setTimeout(() => waitForServiceReconnect(), 2500);
+        } else if (res.status === "ok") {
+          progBox.innerHTML = `✅ ${res.message || "Descarga verificada."}`;
+          btnApply.disabled = false;
+        } else {
+          progBox.innerHTML = `<span style="color:#fca5a5;">❌ ${res.detail || res.message || "Error aplicando actualización"}</span>`;
+          btnApply.disabled = false;
+        }
+      } catch (e) {
+        progBox.innerHTML = `<span style="color:#fca5a5;">❌ Error: ${e.message || e}</span>`;
+        btnApply.disabled = false;
+      }
+    }
+
+    async function waitForServiceReconnect(attempts = 0) {
+      const progBox = document.getElementById("update-progress-box");
+      if (attempts > 30) {
+        progBox.innerHTML = "⚠️ Tiempo de espera superado. Recargue la página manualmente (F5).";
+        return;
+      }
+      try {
+        const r = await fetch("/health");
+        if (r.ok) {
+          const h = await r.json();
+          progBox.innerHTML = `✅ Servicio reiniciado correctamente (v${h.version}). Recargando panel...`;
+          setTimeout(() => window.location.reload(), 1000);
+          return;
+        }
+      } catch (_e) {
+        // Servicio reiniciando todavía
+      }
+      setTimeout(() => waitForServiceReconnect(attempts + 1), 1500);
     }
 
     loadInitial();

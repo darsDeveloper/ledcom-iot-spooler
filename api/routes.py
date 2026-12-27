@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from pathlib import Path
 import hashlib
+import os
 import re
 import secrets
+import threading
 import time
 from typing import Any, Callable, Dict, Optional
 
@@ -21,11 +23,18 @@ from api.schemas import (
     ReceiptPrintRequest,
     TestingDecisionRequest,
 )
-from config import ConfigManager, RESOURCE_DIR
+from config import ConfigManager, IS_FROZEN, RESOURCE_DIR
 from core.odoo_sync import OdooSyncWorker
 from core.registry import fiscal_registry
 from core.spooler import IoTSpooler
 from core.testing_hub import TestingHub
+from core.updater import (
+    DEFAULT_GITHUB_REPO,
+    check_for_updates,
+    download_and_verify_update,
+    get_current_version,
+    launch_windows_self_update,
+)
 from drivers.receipt.escpos_raw import list_windows_printers
 
 STATIC_DIR = RESOURCE_DIR / "ui" / "static"
@@ -201,7 +210,8 @@ def create_app(
         return {
             "status": "ok",
             "service": "ledcom-iot-spooler",
-            "version": "1.1.0",
+            "version": get_current_version(),
+            "is_frozen": IS_FROZEN,
             "mode": config.get("mode", "testing"),
             "terminal_id": str(odoo_cfg.get("terminal_id") or ""),
             "terminal_name": odoo_cfg.get("terminal_name") or "",
@@ -261,6 +271,41 @@ def create_app(
     @app.post("/cashbox/verify")
     def verify_cashbox(_tok: str = Depends(require_admin)) -> Dict[str, Any]:
         return odoo_sync.verify_cashbox()
+
+    # ------------------------------------------------------------------
+    # Auto-Actualizaciones (GitHub Releases)
+    # ------------------------------------------------------------------
+    @app.get("/updates/check")
+    def updates_check(_tok: str = Depends(require_admin)) -> Dict[str, Any]:
+        repo = (config.get("updater") or {}).get("github_repo") or DEFAULT_GITHUB_REPO
+        return check_for_updates(github_repo=repo)
+
+    @app.post("/updates/apply")
+    def updates_apply(_tok: str = Depends(require_admin)) -> Dict[str, Any]:
+        repo = (config.get("updater") or {}).get("github_repo") or DEFAULT_GITHUB_REPO
+        info = check_for_updates(github_repo=repo)
+        if info.get("status") != "ok":
+            raise HTTPException(status_code=502, detail=info.get("message") or "Error consultando GitHub Releases")
+        if not info.get("download_url"):
+            raise HTTPException(status_code=404, detail="El Release actual no contiene LEDCOM-IoT-Spooler.exe")
+
+        dl = download_and_verify_update(info["download_url"], info.get("sha256_url"))
+        if dl.get("status") != "ok":
+            raise HTTPException(status_code=400, detail=dl.get("message") or "Error descargando actualización")
+
+        res = launch_windows_self_update(Path(dl["file_path"]))
+        if res.get("restarting"):
+            def _delayed_exit():
+                time.sleep(0.8)
+                os._exit(0)
+            threading.Thread(target=_delayed_exit, daemon=True).start()
+
+        return {
+            **res,
+            "target_tag": info.get("latest_tag"),
+            "sha256": dl.get("sha256"),
+            "sha256_verified": dl.get("sha256_verified"),
+        }
 
     # ------------------------------------------------------------------
     # Endpoints Fiscales (estrictamente vinculados 1-a-1 al Token de Caja)

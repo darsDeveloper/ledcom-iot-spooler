@@ -101,7 +101,18 @@ En la pestaña **Cortes X/Z & Respaldo** (requiere desbloqueo de administrador) 
 
 ---
 
-## 7. Solución de Problemas Frecuentes
+## 7. Actualización Automática en 1 Clic
+
+Cuando haya una nueva versión publicada en GitHub Releases (rama `dist`):
+1. Desbloquea el panel (`http://127.0.0.1:8899`) con la clave de administrador.
+2. Abre la pestaña **Actualizaciones** y haz clic en **Buscar Actualizaciones**.
+3. Si aparece **`ACTUALIZACIÓN DISPONIBLE`**, haz clic en **Descargar e Instalar Actualización**:
+   - El servicio descarga el nuevo `LEDCOM-IoT-Spooler.exe`, verifica su firma **SHA-256**, guarda un respaldo `.bak` del ejecutable anterior, aplica el reemplazo y se reinicia automáticamente.
+   - Toda tu configuración (`data/config.json`: URL de Odoo, Tokens, clave local e impresoras) se conserva intacta.
+
+---
+
+## 8. Solución de Problemas Frecuentes
 
 | Síntoma | Causa Probable | Solución |
 | :--- | :--- | :--- |
