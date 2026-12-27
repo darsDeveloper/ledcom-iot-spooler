@@ -246,10 +246,25 @@ def launch_windows_self_update(new_exe_path: Path) -> Dict[str, Any]:
         "  }\r\n"
         "}\r\n"
         "Write-Log \"Relanzando $curr...\"\r\n"
+        "# Limpiar variables internas de PyInstaller para que el nuevo .exe cree su propio _MEI\r\n"
+        "Remove-Item Env:_MEIPASS -ErrorAction SilentlyContinue\r\n"
+        "Remove-Item Env:_MEIPASS2 -ErrorAction SilentlyContinue\r\n"
+        "Get-ChildItem Env:_PYI_* -ErrorAction SilentlyContinue | Remove-Item -ErrorAction SilentlyContinue\r\n"
         "Start-Process -FilePath $curr -WorkingDirectory (Split-Path $curr)\r\n"
         "Remove-Item -Path $self -Force -ErrorAction SilentlyContinue\r\n"
     )
     ps1_path.write_text(ps1_content, encoding="utf-8")
+
+    # Construir entorno limpio sin variables internas de PyInstaller (_MEIPASS2, _PYI_*)
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.upper().startswith("_PYI_") and k.upper() not in ("_MEIPASS", "_MEIPASS2")
+    }
+    if "PATH" in clean_env:
+        clean_env["PATH"] = os.pathsep.join(
+            p for p in clean_env["PATH"].split(os.pathsep) if "_MEI" not in p.upper()
+        )
 
     # En Win32 CreateProcessW, DETACHED_PROCESS y CREATE_NO_WINDOW son mutuamente excluyentes (WinError 87).
     # Usar CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP desacopla el proceso sin ventana limpiamente.
@@ -265,6 +280,7 @@ def launch_windows_self_update(new_exe_path: Path) -> Dict[str, Any]:
             "-File",
             str(ps1_path),
         ],
+        env=clean_env,
         creationflags=creation_flags,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
